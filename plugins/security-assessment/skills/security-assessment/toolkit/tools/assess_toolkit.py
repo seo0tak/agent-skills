@@ -207,6 +207,11 @@ def _output_shape_error(output_format: str, raw: Any) -> str:
     elif output_format == "prowler-ocsf":
         if not isinstance(raw, list):
             return "Prowler OCSF 출력이 목록이 아닙니다"
+        # [{"error": ...}]처럼 점검 결과가 아닌 항목이 섞이면 빈 결과로 받지 않는다.
+        for item in raw:
+            if not isinstance(item, dict) or not item.get("status_code") \
+                    or not (item.get("metadata") or {}).get("event_code"):
+                return "Prowler OCSF 항목에 status_code·metadata.event_code가 없습니다"
     return ""
 
 
@@ -797,8 +802,9 @@ _SECRET_NAME = r"[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|ap
 _SECRET_PATTERNS = [
     # 인증 방식 뒤의 값을 먼저 지운다(Authorization: Bearer ... 에서 방식 이름만 지워지지 않게).
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [REDACTED]"),
-    # 이름=값, 이름: 값 (쿼리·헤더·설정 문자열)
-    (re.compile(rf"(?i)\b({_SECRET_NAME})(\s*[:=]\s*)(?!(?:bearer|basic) \[REDACTED\])(\"[^\"]*\"|'[^']*'|[^\s&;,'\"]+)"), r"\1\2[REDACTED]"),
+    # 이름=값, 이름: 값, "이름": "값" (쿼리·헤더·설정 문자열·JSON)
+    (re.compile(rf"(?i)\b({_SECRET_NAME})([\"']?\s*[:=]\s*)(?!(?:bearer|basic) \[REDACTED\])"
+                r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s&;,'\"}]+)"), r"\1\2[REDACTED]"),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|xox[abpors]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{20,})\b"), "[REDACTED]"),
@@ -814,7 +820,8 @@ def sanitize_url(url: str) -> str:
         host = parts.hostname or ""
         port = parts.port
     except ValueError:
-        return redact_text(url)
+        # 해석할 수 없는 URL은 통째로 가린다. redact_text로 되돌리면 같은 URL로 다시 들어온다.
+        return "[REDACTED-URL]"
     netloc = (f"[{host}]" if ":" in host else host) + (f":{port}" if port else "")
     query = "&".join(f"{name}=REDACTED" for name, _ in parse_qsl(parts.query, keep_blank_values=True))
     return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
@@ -1832,11 +1839,29 @@ def load_scan_results() -> dict[str, dict[str, Any]]:
         except (OSError, json.JSONDecodeError) as error:
             raise ValueError(
                 f"cannot read data/scans/{path.name}: {error} (likely half-written); "
-                f"re-run adapter '{path.stem}' with scan, or remove the file to drop its results"
+                f"remove the file to drop its results, then re-run adapter '{path.stem}' with scan"
             ) from error
-        if isinstance(data, dict):
-            results[path.stem] = data
+        problem = scan_record_error(data)
+        if problem:
+            raise ValueError(
+                f"data/scans/{path.name} {problem}; "
+                f"remove the file to drop its results, then re-run adapter '{path.stem}' with scan"
+            )
+        results[path.stem] = data
     return results
+
+
+def scan_record_error(data: Any) -> str:
+    """어댑터별 결과 레코드의 뼈대. 문법만 맞는 []·null·{}를 결과 없음으로 받지 않는다."""
+    if not isinstance(data, dict):
+        return "is not an object"
+    if data.get("schemaVersion") != SCHEMA_VERSION:
+        return f"has schemaVersion {data.get('schemaVersion')!r}, expected {SCHEMA_VERSION!r}"
+    if not isinstance(data.get("adapter"), str) or not data["adapter"]:
+        return "has no adapter name"
+    if not isinstance(data.get("targets"), list) or not isinstance(data.get("findings"), list):
+        return "needs targets and findings lists"
+    return ""
 
 
 def adapters_of(finding: dict[str, Any]) -> set[str]:
@@ -1932,9 +1957,14 @@ def validate_runtime_files(report: Report) -> None:
             continue
         for path in sorted(directory.glob(pattern)):
             try:
-                load_json(path)
+                data = load_json(path)
             except (OSError, json.JSONDecodeError) as error:
                 report.error(f"cannot read data/{directory.name}/{path.name}: {error} (likely half-written)")
+                continue
+            if directory.name == "scans":
+                problem = scan_record_error(data)
+                if problem:
+                    report.error(f"data/scans/{path.name} {problem}")
 
 
 def latest_round() -> dict[str, Any] | None:
@@ -2005,7 +2035,15 @@ def run_new_round() -> int:
     findings = current.get("findings", []) if isinstance(current, dict) else []
     directory = rounds_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    number = len(list(directory.glob("round-*.json"))) + 1
+    # 파일 수가 아니라 가장 큰 번호 다음을 쓴다. 중간 번호가 비어도 기존 보관본을 덮지 않는다.
+    numbers = [int(m.group(1)) for path in directory.glob("round-*.json")
+               if (m := re.fullmatch(r"round-(\d+)\.json", path.name))]
+    number = max(numbers, default=0) + 1
+    taken = [name for name in (f"round-{number:03d}.json", f"checklist-{number:03d}.json")
+             if (directory / name).exists()]
+    if taken:
+        print(f"ERROR: data/rounds/{taken[0]} already exists; refusing to overwrite an archived round")
+        return 1
     try:
         adapters_run = sorted(name for name in load_scan_results() if name != LEGACY_SCAN)
     except ValueError as error:

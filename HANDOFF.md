@@ -1,22 +1,30 @@
-# HANDOFF — 개발 세션 인수인계 (2026-10-28, sast-remediation v1.21.2 / skill-architect v0.5.3 / security-assessment v0.12.1)
+# HANDOFF — 개발 세션 인수인계 (2026-12-02, sast-remediation v1.21.2 / skill-architect v0.5.3 / security-assessment v0.12.2)
 
 새 세션은 이 문서와 저장소 루트 README.md, CLAUDE.md(저장소 규약)를 읽으면
 이어서 작업할 수 있다. 작업 방법(구조·문서·다이어그램·설계·모드 기법)을 다른 저장소에 옮겨 쓸 때는
 `docs/PLAYBOOK.md`. 원리는 `skills/sast-remediation/toolkit/docs/HOW_IT_WORKS.md`,
 버전·호환 규칙은 같은 곳의 `docs/VERSIONING.md`.
 
-## 최신 작업 기준 (2026-10-28)
+## 최신 작업 기준 (2026-12-02)
 
-배포 버전: sast-remediation **v1.21.2**, skill-architect **v0.5.3**, security-assessment **v0.12.1**.
-최신 커밋은 `git log -1`로 확인. push 여부는 `git status -sb`로 확인(`65e6899`까지 push됨).
+배포 버전: sast-remediation **v1.21.2**, skill-architect **v0.5.3**, security-assessment **v0.12.2**.
+최신 커밋은 `git log -1`로 확인. push 여부는 `git status -sb`로 확인(`7130a05`까지 push됨).
 
 Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아 P1 5건·P2 4건을 모두 반영했다. 각 건마다
 고치기 전 코드에서 실패하는 회귀 테스트를 붙였다. 리뷰 샌드박스에서는 임시 디렉터리를 못 만들어 단위 테스트
 대부분이 돌지 않았으므로, 다시 리뷰를 맡길 때 테스트 결과는 로컬 실행으로 확인한다.
 
+재리뷰(0.12.1 대상)에서 P1 4건·P2 3건이 나왔다. 데이터 형식을 바꾸지 않는 5건(JSON 비밀값, Prowler 오류 항목,
+URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0.12.2로 반영했다. 저장 형식이 바뀌는 2건은 설계가
+필요해 남겼다(아래 남은 일).
+
 ### 남은 일
 
 - security-assessment 계획(M0~M5)은 끝났다. 남은 것:
+  - 코드 검출 키에 대상 저장소가 없다: 서로 다른 저장소의 같은 경로·코드·CWE가 한 검출로 합쳐지고 판정도
+    공유된다. 키에 정규화된 저장소 식별자를 넣고, 기존 판정을 대상별로 옮기는 방법을 정해야 한다(0.13.0 후보).
+  - 클라우드 커버리지가 실제 본 리전이 아니라 허용 리전 전체를 적고, 리전·점검 ID를 따로 저장한다:
+    (계정, 리전, 점검 ID) 조합으로 저장·대조하도록 바꿔야 한다(0.13.0 후보).
   - 인증이 필요한 웹 스캔, 네트워크·호스트 스캔: 자격증명·트래픽·침습성 규칙을 따로 설계해야 한다.
   - 실제 스캐너 출력 검증: nuclei·ZAP·Prowler·Checkov의 예시 출력은 형식에 맞춘 표본이다. 출력 구조와
     파일 이름(`output_file`)을 실제 버전으로 확인해야 한다. 실제 대상에 요청을 보내는 확인은 사용자가
@@ -36,7 +44,7 @@ Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아
   sast_state 교차 제거. 렌더는 Homebrew `d2`·`plantuml`로 하고, 원본을 안 바꾼 SVG는 되돌려 버전 차이 잡음을 막았다.
   - 그 뒤 impeccable critique로 대시보드(`SECURITY_CHECKLIST.html`)·사용 가이드(`USAGE.html`) 리뷰를 제안해 둠.
 
-### security-assessment (v0.12.1, M0~M5 완료)
+### security-assessment (v0.12.2, M0~M5 완료)
 
 - 인가 기반 오케스트레이터. 기성 스캐너를 조율하고 검출을 묶어 판정·증적을 만들며, 공격 코드·페이로드·
   시험 절차를 만들지 않는다. 인가 게이트는 선언 범위 밖 실수를 막고 인가 주장을 기록하지만 동의 진위는
@@ -44,7 +52,7 @@ Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아
   `docs/superpowers/plans/2026-10-14-security-assessment.md`.
 - 단계: M0 게이트(0.1.0) → M1 어댑터·수집·묶음·정규화(0.2~0.4) → M2 판정·SARIF 다리·증적(0.5~0.7) →
   기준 점검 결함 1~4(0.8.0) → 개선 5: 판정 주체·판정 프롬프트·`ingest`(0.9.0) → M3 웹(0.10.0) →
-  M4 IaC·클라우드(0.11.0) → M5 방법론 체크리스트(0.12.0) → 전체 리뷰 반영(0.12.1). 각 단계 앞에 설계 점검을 하고 결정은 모두
+  M4 IaC·클라우드(0.11.0) → M5 방법론 체크리스트(0.12.0) → 전체 리뷰 반영(0.12.1·0.12.2). 각 단계 앞에 설계 점검을 하고 결정은 모두
   사용자가 고른 권장안이다.
 - 데이터 흐름: `data/scope.json`(인가) → `scan`(직접) 또는 `ingest`(운영자 출력) → `data/scans/<어댑터>.json`
   → `data/findings.json`(묶음, 제외 자산 뺌) → `data/dispositions.json`(판정·확인 단계·주체) → `bridge` →
@@ -56,6 +64,9 @@ Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아
   시각까지 적은 종료는 연장하지 않고 실행마다 기간을 다시 본다. CSV 셀의 수식 시작 문자 앞에 `'`.
   남은 것: 스캐너 종료코드로 실패를 가르는 선언(어댑터마다 정상·검출 발견 코드가 달라 별도 설계)과,
   메시지 안의 공격 페이로드 원문을 걸러 내는 규칙(지금은 비밀값 정제와 길이 제한만).
+- 0.12.2에서 더한 성질: JSON 형식(`"password": "..."`) 비밀값도 가리고, 해석 못 하는 URL은 통째로 가린다.
+  Prowler 항목은 `status_code`·`metadata.event_code`가 있어야 받는다. 어댑터별 결과 파일은 뼈대
+  (`schemaVersion`·`adapter`·`targets`·`findings`)가 없으면 멈춘다. 차수 번호는 최대값+1이고 보관본을 덮지 않는다.
 - 판정 주체(ADR 없음, 0.9.0): false-positive·out-of-scope를 reviewed로 확정하는 것은 user만.
 - M3 웹(ADR 0003): 어댑터 `scope_control`·`rate_limit`·`coverage`·`max_seconds`, 스코프 웹 대상 `rateLimit`,
   `scan --direct`는 계획과 확인 코드만 내고 `--confirm <코드>`일 때 실행, 넘길 수 없는 제외 자산이 걸린 대상은

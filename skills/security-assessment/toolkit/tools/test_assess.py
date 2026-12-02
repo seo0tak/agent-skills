@@ -1582,5 +1582,48 @@ class AssessCase(unittest.TestCase):
         finally:
             restore()
 
+    def test_json_style_secrets_and_bad_urls_are_redacted_without_crashing(self):
+        text = assess.redact_text('{"password":"synthetic-pw-123","api_key": "a\\"b-secret"} see https://host:bad/p?t=1')
+        for secret in ("synthetic-pw-123", "b-secret", "host:bad"):
+            self.assertNotIn(secret, text)
+        self.assertIn('"password":[REDACTED]', text)
+        self.assertIn("[REDACTED-URL]", text)
+
+    def test_prowler_error_items_are_not_accepted_as_no_findings(self):
+        with self.assertRaises(ValueError):
+            assess.normalize_to_sarif("prowler-ocsf", [{"error": "AccessDenied"}])
+        self.assertEqual(assess.normalize_to_sarif("prowler-ocsf", [])["runs"][0]["results"], [])
+        self.assertTrue(assess.normalize_to_sarif("prowler-ocsf", self.prowler_sample())["runs"][0]["results"])
+
+    def test_malformed_scan_record_blocks_rebuild(self):
+        restore = self._checklist_env({})
+        try:
+            assess.scans_dir().mkdir(parents=True, exist_ok=True)
+            for bad in ([], None, {}):
+                (assess.scans_dir() / "semgrep.json").write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    assess.load_scan_results()
+            (assess.scans_dir() / "semgrep.json").write_text(json.dumps(
+                {"schemaVersion": "1.0", "adapter": "semgrep", "targets": [], "findings": []}), encoding="utf-8")
+            self.assertIn("semgrep", assess.load_scan_results())
+        finally:
+            restore()
+
+    def test_new_round_numbers_after_the_highest_archive(self):
+        restore = self._checklist_env({})
+        try:
+            assess.CHECKLIST_FILE.unlink()
+            directory = assess.rounds_dir()
+            directory.mkdir(parents=True, exist_ok=True)
+            for n in (1, 3):
+                (directory / f"round-{n:03d}.json").write_text(json.dumps({"round": n, "keep": True}), encoding="utf-8")
+            assess.FINDINGS_FILE.write_text(json.dumps({"schemaVersion": "1.0", "findings": []}), encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(assess.run_new_round(), 0)
+            self.assertTrue(json.loads((directory / "round-003.json").read_text(encoding="utf-8"))["keep"])
+            self.assertEqual(json.loads((directory / "round-004.json").read_text(encoding="utf-8"))["round"], 4)
+        finally:
+            restore()
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
