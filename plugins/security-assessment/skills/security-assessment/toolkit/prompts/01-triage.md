@@ -8,6 +8,10 @@
    python3 tools/assess_toolkit.py validate
    python3 tools/assess_toolkit.py dispositions
    validate에 에러가 있으면 판정을 시작하지 않고 에러만 보고합니다.
+   단, 'run migrate-keys' 에러는 대상 저장소가 키에 들어가기 전에 남긴 판정입니다.
+   python3 tools/assess_toolkit.py migrate-keys --dry-run 결과를 사용자에게 보이고,
+   사용자가 동의하면 migrate-keys를 실행한 뒤 validate부터 다시 합니다.
+   여러 저장소에 걸친 판정 경고는 옮기지 않으며, 저장소별 검출을 각각 판정합니다.
 
 2. 판정 레코드가 없거나 unreviewed인 검출마다 data/findings.json의 위치를 엽니다.
    - 코드 위치: 그 파일·함수를 읽고 입력이 어디서 오는지, 검증·인코딩·바인딩이

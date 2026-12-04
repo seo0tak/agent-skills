@@ -146,6 +146,7 @@ def prowler_to_sarif(raw: Any) -> dict[str, Any]:
     checks: set[str] = set()
     regions: set[str] = set()
     accounts: set[str] = set()
+    pairs: set[tuple[str, str]] = set()
     for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
@@ -156,6 +157,7 @@ def prowler_to_sarif(raw: Any) -> dict[str, Any]:
         resource = (item.get("resources") or [{}])[0] or {}
         region = str(resource.get("region") or cloud.get("region") or "")
         checks.add(check)
+        pairs.add((region, check))
         if region:
             regions.add(region)
         if account:
@@ -181,7 +183,8 @@ def prowler_to_sarif(raw: Any) -> dict[str, Any]:
     return {"version": "2.1.0", "runs": [{
         "tool": {"driver": {"name": "prowler"}}, "results": results,
         "properties": {"controlResults": control_results, "checksRun": sorted(checks),
-                       "regionsSeen": sorted(regions), "accountsSeen": sorted(accounts)},
+                       "regionsSeen": sorted(regions), "accountsSeen": sorted(accounts),
+                       "checksSeen": [list(pair) for pair in sorted(pairs)]},
     }]}
 
 
@@ -651,13 +654,25 @@ def cloud_direct_blockers(adapter: dict[str, Any]) -> list[str]:
 
 def sarif_run_properties(sarif: Any) -> dict[str, Any]:
     """정규화된 SARIF의 run.properties를 합친다(통제 항목 건수·점검 범위)."""
-    merged: dict[str, Any] = {"controlResults": [], "checksRun": [], "regionsSeen": [], "accountsSeen": []}
+    merged: dict[str, Any] = {"controlResults": [], "checksRun": [], "regionsSeen": [], "accountsSeen": [],
+                              "checksSeen": []}
     for run in (sarif.get("runs") if isinstance(sarif, dict) else None) or []:
         props = (run or {}).get("properties") or {}
         merged["controlResults"] += [r for r in props.get("controlResults") or [] if isinstance(r, dict)]
         for key in ("checksRun", "regionsSeen", "accountsSeen"):
             merged[key] = sorted(set(merged[key]) | {str(x) for x in props.get(key) or []})
+        pairs = {(str(p[0]), str(p[1])) for p in props.get("checksSeen") or []
+                 if isinstance(p, list) and len(p) == 2}
+        merged["checksSeen"] = [list(p) for p in sorted({tuple(p) for p in merged["checksSeen"]} | pairs)]
     return merged
+
+
+def cloud_coverage(props: dict[str, Any], allowed_regions: list[str]) -> dict[str, Any]:
+    """클라우드 커버리지: 허용 리전 전체가 아니라 출력에서 실제로 본 (리전, 점검 ID) 조합(ADR 0006)."""
+    allowed = set(allowed_regions) | {"", "global"}
+    pairs = [p for p in props.get("checksSeen") or [] if p[0] in allowed]
+    return {"mode": "cloud", "regions": sorted(set(props.get("regionsSeen") or []) & set(allowed_regions)),
+            "checks": sorted({p[1] for p in pairs}), "checksSeen": pairs}
 
 
 def summarize_controls(results: list[dict[str, Any]], exclusions: list[str]) -> dict[str, dict[str, int]]:
@@ -761,13 +776,32 @@ def cwe_from_result(result: dict[str, Any], rule: dict[str, Any] | None) -> str:
     return normalize_cwe(candidates)
 
 
-def fingerprint_for(file: str, function: str | None, snippet: str) -> str:
-    """위치 독립 지문. 스캐너·줄 번호에 비의존(파일+함수, 없으면 파일+정규화 스니펫)."""
+def fingerprint_for(file: str, function: str | None, snippet: str, target: str = "") -> str:
+    """위치 독립 지문. 스캐너·줄 번호에 비의존(파일+함수, 없으면 파일+정규화 스니펫).
+
+    코드 검출은 대상 저장소를 앞에 붙인다. 다른 저장소의 같은 경로·코드가 한 검출로 합쳐져
+    판정을 공유하지 않게 한다(ADR 0006). target 없이 만든 값은 이전 키(legacyKey)다.
+    """
     if function:
         material = f"{file}|fn:{function}"
     else:
         material = f"{file}|snip:{' '.join(snippet.split())}"
+    if target:
+        material = f"target:{code_target_id(target)}|{material}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
+def code_target_id(target: str) -> str:
+    """지문에 넣는 대상 식별자. './src'와 'src/'는 같은 대상이다."""
+    import posixpath
+    value = target.strip()
+    return value if is_url(value) else posixpath.normpath(value.replace("\\", "/"))
+
+
+def legacy_key(finding: dict[str, Any]) -> str:
+    """대상을 넣기 전(0.12.x)의 판정 키. 판정 이관과 직전 차수 대조에만 쓴다."""
+    legacy = finding.get("legacyFingerprint")
+    return f"{legacy}:{finding.get('cwe') or finding.get('group') or ''}" if legacy else ""
 
 
 _ID_SEGMENT = re.compile(r"^(\d+|[0-9a-fA-F]{16,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z0-9_-]{24,})$")
@@ -836,7 +870,8 @@ def redact_text(text: str) -> str:
     return text if len(text) <= MESSAGE_LIMIT else text[:MESSAGE_LIMIT - 1] + "…"
 
 
-def findings_from_sarif(sarif: Any, fallback_scanner: str, category: str | None = None) -> list[dict[str, Any]]:
+def findings_from_sarif(sarif: Any, fallback_scanner: str, category: str | None = None,
+                        target: str = "") -> list[dict[str, Any]]:
     """SARIF 하나를 정규화된 검출 목록으로. 순수 함수."""
     out: list[dict[str, Any]] = []
     if not isinstance(sarif, dict):
@@ -877,9 +912,11 @@ def findings_from_sarif(sarif: Any, fallback_scanner: str, category: str | None 
                 # 지문을 만든 뒤 저장하는 위치에서는 사용자정보·쿼리 값을 지운다.
                 location["file"] = sanitize_url(file)
             else:
-                fingerprint = fingerprint_for(file, function, snippet)
+                fingerprint = fingerprint_for(file, function, snippet, target)
             cwe = cwe_from_result(result, rule)
             entry: dict[str, Any] = {"fingerprint": fingerprint, "cwe": cwe}
+            if target and not cloud and not is_url(file):
+                entry["legacyFingerprint"] = fingerprint_for(file, function, snippet)
             if category in GROUPED_BY_CONTROL and not cwe:
                 # 인프라·컴플라이언스: CWE 대신 스캐너가 낸 통제 항목, 없으면 스캐너 점검 ID로 묶는다.
                 controls = [str(c) for c in props.get("controls") or []]
@@ -1093,7 +1130,7 @@ EVIDENCE_CSV = EVIDENCE_DIR / "findings.csv"
 COVER_MD = EVIDENCE_DIR / "cover.md"
 GENERATED_MARKER = "<!-- generated by assess_toolkit.py evidence"
 EVIDENCE_COLUMNS = (
-    "fingerprint", "cwe", "file", "line", "function", "severity",
+    "fingerprint", "cwe", "target", "file", "line", "function", "severity",
     "disposition", "stage", "reason", "decidedBy", "handedOff", "scanners",
 )
 
@@ -1139,9 +1176,12 @@ def render_evidence_csv(findings: list[dict[str, Any]], records: dict[str, Any])
         record = records.get(finding_key(finding)) or {}
         loc = finding.get("location") or {}
         scanners = sorted({str(s.get("scanner")) for s in finding.get("sources") or [] if isinstance(s, dict)})
+        targets = sorted({str(s.get("target")) for s in finding.get("sources") or []
+                          if isinstance(s, dict) and s.get("target")})
         writer.writerow([csv_cell(cell) for cell in [
             finding.get("fingerprint", ""),
             finding.get("cwe", ""),
+            ";".join(targets),
             loc.get("file") or "",
             "" if loc.get("line") is None else loc.get("line"),
             loc.get("function") or "",
@@ -1645,6 +1685,147 @@ def load_finding_keys() -> set[str]:
     return {finding_key(f) for f in data.get("findings", []) if isinstance(f, dict)}
 
 
+def load_current_findings() -> list[dict[str, Any]]:
+    try:
+        data = load_json(FINDINGS_FILE)
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [f for f in data.get("findings", []) if isinstance(f, dict)] if isinstance(data, dict) else []
+
+
+def finding_targets(finding: dict[str, Any]) -> set[str]:
+    return {code_target_id(str(s["target"])) for s in finding.get("sources") or []
+            if isinstance(s, dict) and s.get("target")}
+
+
+def is_pre_target_code_finding(finding: dict[str, Any]) -> bool:
+    """대상이 키에 들어가기 전에 만든 코드 검출(웹·클라우드 지문은 그때와 같다)."""
+    location = finding.get("location") or {}
+    return (not finding.get("legacyFingerprint") and not location.get("cloud")
+            and not is_url(str(location.get("file") or "")))
+
+
+def legacy_key_map(findings: list[dict[str, Any]]) -> dict[str, list[tuple[str, set[str]]]]:
+    """이전 키 → 그 키에 해당하는 현재 검출 (새 키, 대상들). 저장소가 여럿이면 목록이 길다."""
+    mapping: dict[str, dict[str, set[str]]] = {}
+    for finding in findings:
+        old = legacy_key(finding)
+        if old:
+            mapping.setdefault(old, {}).setdefault(finding_key(finding), set()).update(finding_targets(finding))
+    return {old: sorted(entries.items()) for old, entries in mapping.items()}
+
+
+def legacy_origins(history: list[dict[str, Any]]) -> dict[str, set[str]]:
+    """이전 키 검출이 원래 어느 대상에서 나왔는지. 판정이 그 대상에서 내려졌다는 근거다."""
+    origins: dict[str, set[str]] = {}
+    for finding in history:
+        if is_pre_target_code_finding(finding):
+            origins.setdefault(finding_key(finding), set()).update(finding_targets(finding))
+    return origins
+
+
+def migration_plan(records: dict[str, Any], findings: list[dict[str, Any]],
+                   origins: dict[str, set[str]]) -> dict[str, tuple[str, list[str]]]:
+    """이전 키 판정마다 할 일. 순수 함수. ('move', [새 키]) | ('user', [판정 없는 새 키]) | ('done', []).
+
+    원래 대상이 하나로 확인되고 그 대상의 현재 검출이 있을 때만 옮긴다. 원래 대상을 모르거나 여럿이면
+    다른 저장소에 판정을 옮기거나 복제하지 않고 사용자가 대상별로 기록한다(ADR 0006).
+    """
+    current = {finding_key(f) for f in findings}
+    mapping = legacy_key_map(findings)
+    plan: dict[str, tuple[str, list[str]]] = {}
+    for old, record in records.items():
+        if old in current or old not in mapping or not isinstance(record, dict):
+            continue
+        origin = origins.get(old, set())
+        if len(origin) == 1:
+            same = [new for new, targets in mapping[old] if targets & origin]
+            if not same or same[0] in records:
+                plan[old] = ("done", [])  # 원래 대상의 검출이 사라졌거나 새 키에 이미 판정이 있다
+            else:
+                plan[old] = ("move", same[:1])
+            continue
+        undecided = [new for new, _ in mapping[old] if new not in records]
+        plan[old] = ("user", undecided) if undecided else ("done", [])
+    return plan
+
+
+def migrate_dispositions(records: dict[str, Any], findings: list[dict[str, Any]],
+                         origins: dict[str, set[str]]) -> tuple[dict[str, Any], list[str], list[str]]:
+    """이전 키 판정을 원래 대상의 새 키로 옮긴다. 순수 함수. (새 레코드, 옮긴 줄, 사용자 몫 줄)"""
+    out = dict(records)
+    moved: list[str] = []
+    left: list[str] = []
+    for old, (action, keys) in migration_plan(records, findings, origins).items():
+        if action == "move":
+            out[keys[0]] = {**records[old], "migratedFrom": old}
+            del out[old]
+            moved.append(f"{old} → {keys[0]}")
+        elif action == "user":
+            left.append(f"{old} → {', '.join(keys)} (원래 저장소를 하나로 확인할 수 없음: 저장소별로 다시 기록)")
+    return out, moved, left
+
+
+def pre_target_snapshot() -> Path:
+    """대상이 키에 들어가기 전 마지막 findings.json의 보관본. 이전 판정의 원래 대상을 알려 준다."""
+    return rounds_dir() / "findings-before-target-keys.json"
+
+
+def keep_pre_target_snapshot() -> None:
+    """findings.json을 처음 새 키로 다시 만들기 전에 한 번만 보관한다."""
+    if not FINDINGS_FILE.exists() or pre_target_snapshot().exists():
+        return
+    data = load_json(FINDINGS_FILE)
+    findings = data.get("findings", []) if isinstance(data, dict) else []
+    if any(isinstance(f, dict) and is_pre_target_code_finding(f) and finding_targets(f) for f in findings):
+        pre_target_snapshot().parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(pre_target_snapshot(), data)
+
+
+def history_findings() -> list[dict[str, Any]]:
+    """원래 대상을 찾을 기록: 보관 차수, 업그레이드 직전 보관본, 아직 다시 돌지 않은 현재 검출."""
+    out: list[dict[str, Any]] = list(load_current_findings())
+    paths = sorted(rounds_dir().glob("round-*.json")) if rounds_dir().is_dir() else []
+    if pre_target_snapshot().exists():
+        paths.append(pre_target_snapshot())
+    for path in paths:
+        try:
+            data = load_json(path)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict):
+            out += [f for f in data.get("findings", []) if isinstance(f, dict)]
+    return out
+
+
+def run_migrate_keys(dry_run: bool) -> int:
+    """0.12.x 판정 키를 대상이 들어간 새 키로 옮긴다. scan 한 번 뒤에 실행한다."""
+    if not DISPOSITIONS_FILE.exists():
+        print("옮길 판정이 없습니다.")
+        return 0
+    data = load_json(DISPOSITIONS_FILE)
+    if not isinstance(data, dict) or not isinstance(data.get("dispositions"), dict):
+        print("ERROR: data/dispositions.json must be an object with a dispositions object")
+        return 1
+    findings = load_current_findings()
+    if not any(f.get("legacyFingerprint") for f in findings):
+        print("현재 검출에 이전 키 정보가 없습니다. 먼저 scan(또는 ingest)을 실행하세요.")
+        return 1
+    records, moved, left = migrate_dispositions(data["dispositions"], findings, legacy_origins(history_findings()))
+    for line in moved:
+        print(f"- 옮김: {line}")
+    for line in left:
+        print(f"- 남김: {line}")
+    if dry_run:
+        print(f"dry-run: 옮길 판정 {len(moved)}건, 사용자 몫 {len(left)}건. 파일은 바꾸지 않았습니다.")
+        return 0
+    if moved:
+        write_json_atomic(DISPOSITIONS_FILE, {**data, "updatedAt": now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                              "dispositions": records})
+    print(f"판정 {len(moved)}건을 새 키로 옮겼습니다. 사용자 몫 {len(left)}건. evidence를 다시 실행하세요.")
+    return 0
+
+
 def validate_dispositions_file(report: Report) -> None:
     if not DISPOSITIONS_FILE.exists():
         return
@@ -1662,11 +1843,23 @@ def validate_dispositions_file(report: Report) -> None:
     if not isinstance(records, dict):
         report.error("dispositions.dispositions must be an object")
         return
-    finding_keys = load_finding_keys() | archived_keys()
+    current_keys = load_finding_keys()
+    finding_keys = current_keys | archived_keys()
+    plan = migration_plan(records, load_current_findings(), legacy_origins(history_findings()))
     for key, record in records.items():
         where = f"disposition {key}"
         if not isinstance(record, dict):
             report.error(f"{where} must be an object")
+            continue
+        if key in plan:
+            # 대상이 키에 들어가기 전의 판정. 옮길 수 있는데 남았으면 현재 검출이 미검토로 나온다.
+            action, keys = plan[key]
+            if action == "move":
+                report.error(f"{where} uses the key from before targets were part of it; "
+                             f"run migrate-keys to move it to {keys[0]}")
+            elif action == "user":
+                report.warn(f"{where} uses the old key and its original target is unknown or shared; "
+                            f"record a disposition for each of {', '.join(keys)}")
             continue
         if finding_keys and key not in finding_keys:
             report.error(f"{where} references no finding (not in findings.json or any archived round)")
@@ -1869,7 +2062,10 @@ def adapters_of(finding: dict[str, Any]) -> set[str]:
 
 
 def cloud_rechecked(finding: dict[str, Any], coverage: dict[str, dict[str, Any]]) -> bool:
-    """클라우드 검출을 이번 차수에 다시 봤는지: 같은 어댑터·대상이 그 리전과 점검 항목을 돌렸어야 한다."""
+    """클라우드 검출을 이번 차수에 다시 봤는지: 같은 어댑터·대상이 그 리전에서 그 점검 항목을 돌렸어야 한다.
+
+    리전과 점검 ID를 따로 대조하지 않는다. 조합 기록(checksSeen)이 없는 예전 커버리지는 재확인 안 됨이다.
+    """
     cloud = (finding.get("location") or {}).get("cloud") or {}
     sources = [s for s in finding.get("sources") or [] if isinstance(s, dict) and s.get("adapter")]
     if not sources:
@@ -1878,10 +2074,13 @@ def cloud_rechecked(finding: dict[str, Any], coverage: dict[str, dict[str, Any]]
         seen = (coverage.get(str(source["adapter"])) or {}).get(str(source.get("target") or ""))
         if not seen or seen.get("mode") != "cloud":
             return False
-        region = str(cloud.get("region") or "")
-        if region not in {"", "global"} and region not in set(seen.get("regions") or []):
-            return False
-        if str(cloud.get("check") or "") not in set(seen.get("checks") or []):
+        pairs = {(str(p[0]), str(p[1])) for p in seen.get("checksSeen") or [] if isinstance(p, list) and len(p) == 2}
+        region, check = str(cloud.get("region") or ""), str(cloud.get("check") or "")
+        if region in {"", "global"}:
+            # 리전 없는 전역 점검(IAM 등)은 어느 리전에서든 그 점검이 돌았으면 다시 본 것이다.
+            if not any(c == check for _, c in pairs):
+                return False
+        elif (region, check) not in pairs:
             return False
     return True
 
@@ -1928,12 +2127,22 @@ def round_resolution(previous: list[dict[str, Any]], current: list[dict[str, Any
     실행마다 달라 커버리지가 그 경로를 덮었을 때만 해소다(ADR 0003).
     """
     current_keys = {finding_key(f) for f in current}
+    # 대상이 키에 들어가기 전 차수의 코드 검출은 지금의 legacyKey로 남아 있다. 같은 대상의 검출일 때만
+    # 아직 있는 것으로 본다. 다른 저장소의 같은 코드가 이 검출의 해소·재확인 분류를 가리지 않게 한다.
+    legacy_present: dict[str, set[str]] = {}
+    for f in current:
+        if legacy_key(f):
+            legacy_present.setdefault(legacy_key(f), set()).update(finding_targets(f))
     resolved: list[str] = []
     not_rechecked: list[str] = []
     for finding in previous:
         key = finding_key(finding)
         if key in current_keys:
             continue
+        if key in legacy_present and is_pre_target_code_finding(finding):
+            targets = finding_targets(finding)
+            if not targets or targets & legacy_present[key]:
+                continue
         sources = adapters_of(finding)
         location = finding.get("location") or {}
         if location.get("cloud"):
@@ -2000,6 +2209,7 @@ def rebuild_findings(scope: dict[str, Any]) -> tuple[int, int]:
         collected += [f for f in data.get("findings", []) if isinstance(f, dict)]
     merged = merge_findings(collected)
     kept, excluded = filter_excluded(merged, [str(x) for x in scope.get("exclusions", [])])
+    keep_pre_target_snapshot()
     write_json_atomic(FINDINGS_FILE, {
         "schemaVersion": SCHEMA_VERSION,
         "generatedAt": now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -2192,7 +2402,7 @@ def run_ingest(adapter_name: str | None, file: str | None, target: str | None,
         print(f"ERROR: {error}")
         return 1
     preserve_legacy_findings()
-    items = findings_from_sarif(sarif, adapter_name, str(adapter.get("category")))
+    items = findings_from_sarif(sarif, adapter_name, str(adapter.get("category")), target)
     props = sarif_run_properties(sarif)
     if is_cloud_adapter(adapter):
         violation = cloud_scope_violation(props, target, cloud_regions)
@@ -2204,8 +2414,7 @@ def run_ingest(adapter_name: str | None, file: str | None, target: str | None,
     ingested = [e for e in (existing or {}).get("ingested") or [] if isinstance(e, dict) and e.get("target") != target]
     coverage = (existing or {}).get("coverage") or {}
     if is_cloud_adapter(adapter):
-        coverage = {**coverage, target: {"mode": "cloud", "regions": sorted(set(props["regionsSeen"]) & set(cloud_regions)),
-                                         "checks": props["checksRun"]}}
+        coverage = {**coverage, target: cloud_coverage(props, cloud_regions)}
     controls = {k: v for k, v in ((existing or {}).get("controls") or {}).items() if k != target}
     summary = summarize_controls(props["controlResults"], [str(x) for x in scope.get("exclusions", [])])
     if summary:
@@ -2398,7 +2607,7 @@ def run_scan(direct: bool, confirm: str | None = None) -> int:
             except ValueError as error:
                 print(f"- {name} @ {target}: {error}")
                 continue
-            items = findings_from_sarif(sarif, name, str(adapter.get("category")))
+            items = findings_from_sarif(sarif, name, str(adapter.get("category")), target)
             props = sarif_run_properties(sarif)
             if is_cloud_adapter(adapter):
                 regions = cloud_allowed_regions(scope, target) or []
@@ -2406,7 +2615,7 @@ def run_scan(direct: bool, confirm: str | None = None) -> int:
                 if violation:
                     print(f"- {name} @ {target}: 결과를 버림 — {violation}. 스캐너 설정을 확인하세요.")
                     continue
-                entry["coverage"][target] = {"mode": "cloud", "regions": regions, "checks": props["checksRun"]}
+                entry["coverage"][target] = cloud_coverage(props, regions)
             summary = summarize_controls(props["controlResults"], exclusions)
             if summary:
                 entry.setdefault("controls", {})[target] = summary
@@ -2498,7 +2707,7 @@ def run_adapters(direct: bool) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="security-assessment: authorization gate, scanning, dispositions, handoff and evidence.")
-    parser.add_argument("command", choices=("validate", "authorize", "gate", "adapters", "scan", "ingest", "dispositions", "checklist", "bridge", "evidence", "new-round"))
+    parser.add_argument("command", choices=("validate", "authorize", "gate", "adapters", "scan", "ingest", "dispositions", "checklist", "bridge", "evidence", "new-round", "migrate-keys"))
     parser.add_argument("--adapter", help="ingest: 운영자가 돌린 어댑터 이름")
     parser.add_argument("--file", help="ingest: 운영자가 넘긴 출력 파일")
     parser.add_argument("--target", help="ingest: 출력이 가리키는 스코프 대상(어댑터 대상이 하나면 생략)")
@@ -2506,7 +2715,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--coverage", help="ingest: 웹 스캐너가 방문한 URL 목록 파일(url-list 커버리지)")
     parser.add_argument("--strict", action="store_true", help="treat a not-ready gate as a validation error")
     parser.add_argument("--direct", action="store_true", help="adapters: 사용자가 직접 실행을 명시했다고 본다")
-    parser.add_argument("--dry-run", action="store_true", help="bridge: 파일·판정을 쓰지 않고 건수만 보고")
+    parser.add_argument("--dry-run", action="store_true", help="bridge·migrate-keys: 파일·판정을 쓰지 않고 건수만 보고")
     parser.add_argument("--all", action="store_true", dest="all_findings", help="bridge: 이미 넘긴 것도 다시 내보낸다")
     return parser.parse_args()
 
@@ -2533,6 +2742,8 @@ def main() -> int:
         return run_evidence()
     if args.command == "new-round":
         return run_new_round()
+    if args.command == "migrate-keys":
+        return run_migrate_keys(args.dry_run)
     return run_gate()
 
 

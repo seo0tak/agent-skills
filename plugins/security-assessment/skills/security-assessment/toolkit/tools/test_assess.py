@@ -590,16 +590,18 @@ class AssessCase(unittest.TestCase):
         self.assertEqual(tuple(rows[0]), assess.EVIDENCE_COLUMNS)
         self.assertEqual(len(rows), 1 + len(findings))
         by_cwe = {r[1]: r for r in rows[1:]}
-        self.assertEqual(by_cwe["CWE-89"][6], "confirmed")
+        disp_col = assess.EVIDENCE_COLUMNS.index("disposition")
+        self.assertEqual(by_cwe["CWE-89"][disp_col], "confirmed")
         handed_col = assess.EVIDENCE_COLUMNS.index("handedOff")
         self.assertEqual(by_cwe["CWE-89"][handed_col], "true")
         self.assertEqual(by_cwe["CWE-89"][assess.EVIDENCE_COLUMNS.index("decidedBy")], "ai")
-        self.assertEqual(by_cwe["CWE-330"][6], "false-positive")
+        self.assertEqual(by_cwe["CWE-330"][disp_col], "false-positive")
 
     def test_unreviewed_finding_appears_as_unreviewed_in_csv(self):
         import csv
         rows = list(csv.reader(assess.render_evidence_csv([self.a_finding("z", "CWE-1")], {}).splitlines()))
-        self.assertEqual(rows[1][6:8], ["unreviewed", "unreviewed"])
+        col = assess.EVIDENCE_COLUMNS.index("disposition")
+        self.assertEqual(rows[1][col:col + 2], ["unreviewed", "unreviewed"])
 
     def test_cover_numbers_match_workbook(self):
         import csv
@@ -609,8 +611,9 @@ class AssessCase(unittest.TestCase):
         self.assertIn(f"전체 검출 {len(rows)}건", cover)
         handed = sum(1 for r in rows if r[assess.EVIDENCE_COLUMNS.index("handedOff")] == "true")
         self.assertIn(f"넘김 {handed}건", cover)
-        for disposition in {r[6] for r in rows}:
-            count = sum(1 for r in rows if r[6] == disposition)
+        col = assess.EVIDENCE_COLUMNS.index("disposition")
+        for disposition in {r[col] for r in rows}:
+            count = sum(1 for r in rows if r[col] == disposition)
             self.assertIn(f"| {disposition} | {count} |", cover)
         self.assertIn("동의의 진위를 검증하지 않는다", cover)  # 게이트 한계 명시
 
@@ -823,8 +826,21 @@ class AssessCase(unittest.TestCase):
         try:
             self._set_adapter(adapter_dir, "semgrep", self.sarif("semgrep-sample.sarif"))
             self._scan()
+            # 업그레이드 직전 상태: 0.12.x가 만든 findings.json(대상 없는 키)과 그 키의 판정
+            old = assess.findings_from_sarif(self.sarif("semgrep-sample.sarif"), "semgrep")
+            assess.tag_sources(old, "semgrep", "./src", "skill")
+            assess.FINDINGS_FILE.write_text(json.dumps({"schemaVersion": "1.0", "findings": old}), encoding="utf-8")
             records = json.loads((TOOLS_DIR.parent / "examples/dispositions.json").read_text(encoding="utf-8"))
-            assess.DISPOSITIONS_FILE.write_text(json.dumps(records), encoding="utf-8")
+            assess.DISPOSITIONS_FILE.write_text(json.dumps(records), encoding="utf-8")  # 0.12.x 키
+            self._scan()
+            self.assertTrue(assess.pre_target_snapshot().exists())
+            code, out = self.validate()
+            self.assertIn("run migrate-keys", out)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(assess.run_migrate_keys(False), 0)
+            sql_key = next(assess.finding_key(f) for f in self._findings() if f["cwe"] == "CWE-89")
+            migrated = json.loads(assess.DISPOSITIONS_FILE.read_text(encoding="utf-8"))["dispositions"]
+            self.assertEqual(migrated[sql_key]["migratedFrom"], "7872908dde452cab:CWE-89")
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(assess.run_new_round(), 0)
             fixed = self.sarif("semgrep-sample.sarif")
@@ -837,7 +853,7 @@ class AssessCase(unittest.TestCase):
             with redirect_stdout(buf):
                 assess.run_dispositions()
             summary = json.loads(buf.getvalue())
-            self.assertEqual(summary["sincePreviousRound"]["resolved"], ["7872908dde452cab:CWE-89"])
+            self.assertEqual(summary["sincePreviousRound"]["resolved"], [sql_key])
             self.assertEqual(summary["sincePreviousRound"]["notRechecked"], [])
         finally:
             restore()
@@ -1302,7 +1318,9 @@ class AssessCase(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(calls[0], ["--profile", "security-audit", "--region", "ap-northeast-2", "us-east-1"])
             stored = json.loads((assess.scans_dir() / "prowler.json").read_text(encoding="utf-8"))
-            self.assertEqual(stored["coverage"][self.ACCOUNT]["regions"], ["ap-northeast-2", "us-east-1"])
+            # 허용 리전 전체가 아니라 출력에서 실제로 본 리전만 커버리지가 된다.
+            self.assertEqual(stored["coverage"][self.ACCOUNT]["regions"],
+                             sorted({r for r, _ in stored["coverage"][self.ACCOUNT]["checksSeen"]} - {"", "global"}))
             self.assertEqual(stored["controls"][self.ACCOUNT]["CIS-2.0"]["pass"], 1)
             self.assertEqual(len(self._findings()), 2)
             orig_cover = assess.COVER_MD
@@ -1342,9 +1360,19 @@ class AssessCase(unittest.TestCase):
                     "sources": [{"adapter": "prowler", "target": self.ACCOUNT}]}
         previous = [cloud("a", "ap-northeast-2", "s3_public"), cloud("b", "us-east-1", "s3_public"),
                     cloud("c", "global", "iam_root_mfa")]
-        seen = {"prowler": {self.ACCOUNT: {"mode": "cloud", "regions": ["ap-northeast-2"], "checks": ["s3_public"]}}}
+        seen = {"prowler": {self.ACCOUNT: {"mode": "cloud", "regions": ["ap-northeast-2"], "checks": ["s3_public"],
+                                           "checksSeen": [["ap-northeast-2", "s3_public"]]}}}
         result = assess.round_resolution(previous, [], {"prowler"}, seen)
         self.assertEqual(result, {"resolved": ["a:CIS-2.0 x"], "notRechecked": ["b:CIS-2.0 x", "c:CIS-2.0 x"]})
+        # 리전과 점검을 따로 보면 다시 본 것처럼 보이는 교차 조합: east에서 B, west에서 A만 돌았다.
+        crossed = {"prowler": {self.ACCOUNT: {"mode": "cloud", "regions": ["ap-northeast-2", "us-east-1"],
+                                              "checks": ["iam_root_mfa", "s3_public"],
+                                              "checksSeen": [["ap-northeast-2", "iam_root_mfa"], ["us-east-1", "s3_public"]]}}}
+        result = assess.round_resolution(previous, [], {"prowler"}, crossed)
+        self.assertEqual(result, {"resolved": ["b:CIS-2.0 x", "c:CIS-2.0 x"], "notRechecked": ["a:CIS-2.0 x"]})
+        # 조합 기록이 없는 예전 커버리지는 재확인 안 됨이다.
+        old = {"prowler": {self.ACCOUNT: {"mode": "cloud", "regions": ["ap-northeast-2"], "checks": ["s3_public"]}}}
+        self.assertEqual(assess.round_resolution(previous, [], {"prowler"}, old)["resolved"], [])
 
     def test_example_infra_adapters_validate(self):
         for name in ("checkov", "prowler"):
@@ -1496,7 +1524,7 @@ class AssessCase(unittest.TestCase):
             record = json.loads((assess.scans_dir() / "semgrep.json").read_text(encoding="utf-8"))
             self.assertEqual(record["targets"], ["./a", "./b"])
             self.assertEqual({s.get("target") for f in record["findings"] for s in f["sources"]}, {"./a", "./b"})
-            self.assertEqual(len(self._findings()), 2)
+            self.assertEqual(len(self._findings()), 4)  # 같은 코드라도 저장소마다 따로 검출된다
         finally:
             restore()
 
@@ -1624,6 +1652,95 @@ class AssessCase(unittest.TestCase):
             self.assertEqual(json.loads((directory / "round-004.json").read_text(encoding="utf-8"))["round"], 4)
         finally:
             restore()
+
+    def test_same_code_in_two_repos_is_two_findings_with_separate_keys(self):
+        sarif = self.sarif("semgrep-sample.sarif")
+        a = assess.findings_from_sarif(sarif, "semgrep", "sast", "./repo-a")
+        b = assess.findings_from_sarif(sarif, "semgrep", "sast", "repo-b/")
+        merged = assess.merge_findings(a + b)
+        self.assertEqual(len(merged), len(a) + len(b))
+        self.assertEqual({assess.legacy_key(f) for f in a}, {assess.legacy_key(f) for f in b})
+        legacy = {assess.finding_key(f) for f in assess.findings_from_sarif(sarif, "semgrep")}
+        self.assertEqual({assess.legacy_key(f) for f in a}, legacy)
+        self.assertEqual([f["fingerprint"] for f in assess.findings_from_sarif(sarif, "semgrep", "sast", "repo-a")],
+                         [f["fingerprint"] for f in a])  # ./repo-a 와 repo-a 는 같은 대상
+
+    def _tagged(self, target, cwe=None):
+        items = assess.findings_from_sarif(self.sarif("semgrep-sample.sarif"), "semgrep", "sast", target)
+        assess.tag_sources(items, "semgrep", target, "skill")
+        return [f for f in items if cwe is None or f["cwe"] == cwe]
+
+    def _old(self, target):
+        items = assess.findings_from_sarif(self.sarif("semgrep-sample.sarif"), "semgrep")
+        assess.tag_sources(items, "semgrep", target, "skill")
+        return items
+
+    def test_migration_moves_single_target_records_and_leaves_shared_ones(self):
+        findings = assess.merge_findings(self._tagged("./a") + self._tagged("./b", "CWE-330"))
+        records = json.loads((TOOLS_DIR.parent / "examples/dispositions.json").read_text(encoding="utf-8"))["dispositions"]
+        # 0.12.x에서 SQL 결함은 ./a에서만, 토큰 결함은 ./a·./b가 한 검출로 합쳐져 있었다.
+        merged_old = assess.merge_findings(self._old("./a") + [f for f in self._old("./b") if f["cwe"] == "CWE-330"])
+        origins = assess.legacy_origins(merged_old)
+        out, moved, left = assess.migrate_dispositions(records, findings, origins)
+        sql_new = next(assess.finding_key(f) for f in findings if f["cwe"] == "CWE-89")
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(out[sql_new]["migratedFrom"], "7872908dde452cab:CWE-89")
+        self.assertNotIn("7872908dde452cab:CWE-89", out)
+        self.assertEqual(len(left), 1)
+        self.assertIn("e778ea7e9751f862:CWE-330", out)  # 두 저장소에 걸친 오탐 판정은 복제하지 않는다
+        for key in (assess.finding_key(f) for f in findings if f["cwe"] == "CWE-330"):
+            self.assertNotIn(key, out)
+
+    def test_migration_never_moves_a_record_to_another_repository(self):
+        records = json.loads((TOOLS_DIR.parent / "examples/dispositions.json").read_text(encoding="utf-8"))["dispositions"]
+        origins = assess.legacy_origins(self._old("./a"))  # 판정은 ./a에서 내려졌다
+        only_b = self._tagged("./b")  # 이번 차수에는 ./b에만 같은 코드가 있다
+        out, moved, left = assess.migrate_dispositions(records, only_b, origins)
+        self.assertEqual((out, moved, left), (records, [], []))
+        out, moved, left = assess.migrate_dispositions(records, self._tagged("./b"), {})  # 원래 대상을 모름
+        self.assertEqual((out, moved), (records, []))
+        self.assertEqual(len(left), 2)
+
+    def test_old_record_beside_a_new_record_is_history_not_a_blocker(self):
+        findings = self._tagged("./a")
+        sql_new = next(assess.finding_key(f) for f in findings if f["cwe"] == "CWE-89")
+        records = {"7872908dde452cab:CWE-89": {"disposition": "confirmed", "stage": "reviewed", "reason": "r"},
+                   sql_new: {"disposition": "confirmed", "stage": "reviewed", "reason": "r"}}
+        plan = assess.migration_plan(records, findings, assess.legacy_origins(self._old("./a")))
+        self.assertEqual(plan["7872908dde452cab:CWE-89"], ("done", []))
+
+    def test_previous_round_key_is_not_resolved_just_because_the_key_changed(self):
+        sarif = self.sarif("semgrep-sample.sarif")
+        previous = assess.findings_from_sarif(sarif, "semgrep")  # 0.12.x 키
+        for f in previous:
+            f["sources"][0].update({"adapter": "semgrep", "target": "./src"})
+        current = assess.findings_from_sarif(sarif, "semgrep", "sast", "./src")
+        assess.tag_sources(current, "semgrep", "./src", "skill")
+        result = assess.round_resolution(previous, current, {"semgrep"}, {}, {"semgrep": {"./src"}})
+        self.assertEqual(result, {"resolved": [], "notRechecked": []})
+        # 이번 차수에는 다른 저장소(./other)에만 같은 코드가 있다: ./src 검출은 사라진 것으로 분류한다.
+        elsewhere = assess.findings_from_sarif(sarif, "semgrep", "sast", "./other")
+        assess.tag_sources(elsewhere, "semgrep", "./other", "skill")
+        keys = sorted(assess.finding_key(f) for f in previous)
+        self.assertEqual(assess.round_resolution(previous, elsewhere, {"semgrep"}, {}, {"semgrep": {"./src", "./other"}}),
+                         {"resolved": keys, "notRechecked": []})
+        self.assertEqual(assess.round_resolution(previous, elsewhere, {"semgrep"}, {}, {"semgrep": {"./other"}}),
+                         {"resolved": [], "notRechecked": keys})
+
+    def test_evidence_shows_the_target_of_each_finding(self):
+        import csv
+        findings = assess.findings_from_sarif(self.sarif("semgrep-sample.sarif"), "semgrep", "sast", "./a")
+        assess.tag_sources(findings, "semgrep", "./a", "skill")
+        rows = list(csv.reader(assess.render_evidence_csv(findings, {}).splitlines()))
+        self.assertEqual({r[assess.EVIDENCE_COLUMNS.index("target")] for r in rows[1:]}, {"./a"})
+
+    def test_prowler_records_which_checks_ran_in_which_region(self):
+        sarif = assess.normalize_to_sarif("prowler-ocsf", self.prowler_sample())
+        props = assess.sarif_run_properties(sarif)
+        self.assertTrue(props["checksSeen"])
+        coverage = assess.cloud_coverage(props, ["ap-northeast-2"])
+        self.assertTrue(all(r in {"ap-northeast-2", "", "global"} for r, _ in coverage["checksSeen"]))
+        self.assertEqual(coverage["regions"], sorted(set(props["regionsSeen"]) & {"ap-northeast-2"}))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
