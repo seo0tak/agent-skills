@@ -15,7 +15,7 @@
 
 | 스킬 | 유형 | 버전 |
 |---|---|---|
-| **sast-remediation** | 보안 | 1.21.2 |
+| **sast-remediation** | 보안 | 1.21.3 |
 | **security-assessment** | 보안 | 0.13.0 |
 | **skill-architect** | 메타(스킬 설계 기준) | 0.5.3 |
 

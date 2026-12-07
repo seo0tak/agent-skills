@@ -159,6 +159,19 @@ test('the tabs switch to tokens and scope', async ($, on) => {
   await ui.unmount()
 })
 
+test('context colors follow the category name, not its position', async ($, on) => {
+  const seen: Seen = { opened: 0, status: [], argv0: [] }
+  engine(on, seen, true, 'high')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'tab-tokens' })
+  // MCP 도구가 빠져 대화가 세 번째 자리에 와도 대화의 색은 그대로다.
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('"backgroundColor":"ide"')
+  expect(drawn).not.toContain('"backgroundColor":"success"')
+  await ui.unmount()
+})
+
 test('without a processing scope the card counts everything', async ($, on) => {
   const seen: Seen = { opened: 0, status: [], argv0: [] }
   engine(on, seen, true, null)

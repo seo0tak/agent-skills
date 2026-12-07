@@ -1,13 +1,13 @@
-# HANDOFF — 개발 세션 인수인계 (2026-12-02, sast-remediation v1.21.2 / skill-architect v0.5.3 / security-assessment v0.13.0)
+# HANDOFF — 개발 세션 인수인계 (2026-12-07, sast-remediation v1.21.3 / skill-architect v0.5.3 / security-assessment v0.13.0)
 
 새 세션은 이 문서와 저장소 루트 README.md, CLAUDE.md(저장소 규약)를 읽으면
 이어서 작업할 수 있다. 작업 방법(구조·문서·다이어그램·설계·모드 기법)을 다른 저장소에 옮겨 쓸 때는
 `docs/PLAYBOOK.md`. 원리는 `skills/sast-remediation/toolkit/docs/HOW_IT_WORKS.md`,
 버전·호환 규칙은 같은 곳의 `docs/VERSIONING.md`.
 
-## 최신 작업 기준 (2026-12-02)
+## 최신 작업 기준 (2026-12-07)
 
-배포 버전: sast-remediation **v1.21.2**, skill-architect **v0.5.3**, security-assessment **v0.13.0**.
+배포 버전: sast-remediation **v1.21.3**, skill-architect **v0.5.3**, security-assessment **v0.13.0**.
 최신 커밋은 `git log -1`로 확인. push 여부는 `git status -sb`로 확인(`962b91a`까지 push됨).
 
 Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아 P1 5건·P2 4건을 모두 반영했다. 각 건마다
@@ -34,7 +34,12 @@ URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0
   - 체커 집계 스크립트는 턴마다 findings.json 전체를 읽는다. 검출이 수만 건이면 느려질 수 있어 필요하면
     캐시(파일 수정 시각 기준)를 검토.
   - `.impeccable/`(impeccable critique 기록, 23/36)이 저장소에 커밋되지 않은 채 있다. 커밋할지 `.gitignore`에
-    넣을지 사용자 결정 대기. 패널 다음 단계로 dataviz 팔레트 검사(단계·결론·컨텍스트 색 대비·색약 구분)가 남았다.
+    넣을지 사용자 결정 대기.
+  - dataviz 팔레트 검사 결과(1.21.3): 컨텍스트 색은 항목 이름에 고정하고 이웃 색약 구분이 되는 순서로 바꿈. 남은 것은
+    라벨·아이콘이 함께 있어 그대로 둠: 단계 막대의 작업 중·분석은 터미널에서 같은 `suggestion` 색(그래픽에서는 ΔE 13.6,
+    기준 15 미만), 수정 완료↔검증 완료는 적색약에서 ΔE 7.2(6~8은 보조 표시가 있을 때만 허용), 결론의 운영 조치·예외는
+    같은 보라, 밝은 배경에서 작업 중(2.28:1)·수정 완료(2.52:1) 대비 3:1 미만. 터미널 색은 사용자 테마가 정하므로
+    검사는 그래픽(SVG) hex 기준이다. 테마 토큰만으로는 7색이 어떤 순서로도 '한 항목이 빠져도' 모두 통과하지 못한다.
 - 다이어그램 점검(12장 렌더해 확인, 모두 깨짐 없음)에서 나온 수정 4건은 반영함: security-assessment 구조도
   지그재그(2단 오른쪽→왼쪽, 3단을 증적·넘김 두 상자로, 구역 제목 왼쪽 위), 시퀀스에 체크리스트 `opt` 블록,
   skill-architect 구조도 위→아래(1473px → 1086px), sast-remediation 구조도에 작업 이력 → `activity.js` 미러 연결과
@@ -87,7 +92,7 @@ URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0
 - 툴킷 원본 상태에서 `validate`는 빈 템플릿 `scope.json` 때문에 에러 7건이 정상이다.
 - 업그레이드 주의는 `toolkit/docs/VERSIONING.md`(0.9.0 증적 열 추가, 0.11.0 iac 묶음 키 변경 등).
 
-### sast-remediation 진행률 패널 (v1.21.2, Claude Code 전용)
+### sast-remediation 진행률 패널 (v1.21.3, Claude Code 전용)
 
 - 위치: `plugins/sast-remediation/hooks/register.tsx`(+ `hooks.json`, `types/index.d.ts`, `tests/pane.test.tsx`).
   `skills/` 정본이 아니라 플러그인 쪽이 원본(agents/와 같은 위치). mod API는 Claude Code 미리 보기 기능.
@@ -140,7 +145,7 @@ URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0
   (`query` 전체 행은 검출 수천 건에서 4 MiB 출력 한도를 넘어 잘렸다, 1.18.1). 파이썬은 `python3` → `python` →
   `py -3` 순(Windows Store 바로가기 대응).
 - 이력: 1.17.0 패널 → 1.17.1 요약 카드+탭(A안) → 1.17.3 Windows 파이썬 → 1.17.4 터미널 잘림 → 1.17.5 체커 대안 →
-  1.18.0 E안 → 1.18.1 큰 프로젝트 체커·띠·탭 대비 → 1.18.2 반응형 → 1.19.0 체커 목록 스크롤·건수 막대 → 1.20.0 컨텍스트 구성·범위 안 단계·결론 → 1.20.1 컨텍스트 막대 통합 → 1.21.0 설계 리뷰 반영 → 1.21.1 옛 툴킷 범위 체커·컨텍스트 가로 범례·탭 누르면 갱신 → 1.21.2 짧은 체커 코드 오류·구버전 결과 읽기. 자세한 건 `toolkit/docs/VERSIONING.md`.
+  1.18.0 E안 → 1.18.1 큰 프로젝트 체커·띠·탭 대비 → 1.18.2 반응형 → 1.19.0 체커 목록 스크롤·건수 막대 → 1.20.0 컨텍스트 구성·범위 안 단계·결론 → 1.20.1 컨텍스트 막대 통합 → 1.21.0 설계 리뷰 반영 → 1.21.1 옛 툴킷 범위 체커·컨텍스트 가로 범례·탭 누르면 갱신 → 1.21.2 짧은 체커 코드 오류·구버전 결과 읽기 → 1.21.3 컨텍스트 색을 항목에 고정. 자세한 건 `toolkit/docs/VERSIONING.md`.
 - 확인: `claude plugin validate plugins/sast-remediation`, `claude plugin test plugins/sast-remediation`(10건),
   타입 검사(엔진이 타입을 깔기 전에는 스크래치 tsconfig로 plugin-authoring 타입 + hooks + types를 묶어 tsc).
 

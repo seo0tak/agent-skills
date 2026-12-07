@@ -75,8 +75,12 @@ const THEME_HEX: Record<string, string> = {
   merged: '#8b6fd6', claude: '#d97757', permission: '#7c8cf8', promptBorder: '#8a8f99', remember: '#5b9bd5', planMode: '#48968c',
   autoAccept: '#a66bd6', bashBorder: '#e05d8a', ide: '#4f8fd9',
 }
-// 컨텍스트 구성의 쓰는 항목 색(차례로). 회색은 남은 칸 전용이라 쓰지 않는다.
-const CONTEXT_THEMES = ['claude', 'permission', 'success', 'warning', 'merged', 'ide', 'autoAccept', 'error', 'planMode', 'remember']
+// 컨텍스트 구성의 쓰는 항목 색은 항목 이름에 붙는다(차례가 아니다). 한 항목이 빠져도 나머지 색이 바뀌지 않는다.
+// 이웃한 항목끼리 색약 시뮬레이션에서도 구분되게 dataviz 검사기로 고른 순서다. 회색은 남은 칸 전용이라 쓰지 않는다.
+const CONTEXT_THEME: Record<string, string> = {
+  'System prompt': 'claude', 'System tools': 'permission', 'MCP tools': 'success', 'Custom agents': 'warning',
+  'Memory files': 'merged', Skills: 'bashBorder', Messages: 'ide', 기타: 'autoAccept',
+}
 const BREAKDOWN_GAP_MS = 15_000
 let lastBreakdown = 0
 
@@ -696,8 +700,8 @@ export const register: Register = on => {
       const buffer = rows.filter(c => c.kind === 'buffer')
       const ordered = [...used, ...free, ...buffer]
       const all = ordered.reduce((sum, c) => sum + c.tokens, 0)
-      const theme = (c: { kind: string }, index: number) =>
-        c.kind === 'used' ? CONTEXT_THEMES[index % CONTEXT_THEMES.length] ?? 'claude' : 'inactive'
+      const theme = (c: { name: string; kind: string }) =>
+        c.kind === 'used' ? CONTEXT_THEME[c.name] ?? 'remember' : 'inactive'
       const label = (c: { name: string; kind: string }) =>
         c.kind === 'free' ? '남은 칸' : c.kind === 'buffer' ? '압축 예비' : CONTEXT_LABEL[c.name] ?? c.name
       const smallNames = small.length > 1 ? small.map(c => label(c)).join(', ') : ''
@@ -714,7 +718,7 @@ export const register: Register = on => {
         }
         if (Svg) {
           return <Svg source={barSvg(ordered.map((c, index) => ({ value: c.tokens,
-            hex: c.kind === 'used' ? THEME_HEX[theme(c, index)] ?? BLUE : c.kind === 'buffer' ? '#6b7080' : 'transparent' })), all, 10, [70, 85])}
+            hex: c.kind === 'used' ? THEME_HEX[theme(c)] ?? BLUE : c.kind === 'buffer' ? '#6b7080' : 'transparent' })), all, 10, [70, 85])}
             alt={`컨텍스트 구성: ${ordered.map(c => `${label(c)} ${compact(c.tokens)}`).join(', ')}`} height={10} />
         }
         // 쓰는 항목은 아무리 작아도 한 칸, 남은 칸이 나머지를 채운다.
@@ -725,7 +729,7 @@ export const register: Register = on => {
         return (
           <Text>
             {ordered.map((c, index) => cells[index]! > 0
-              ? <Text key={`ctx-${index}`} backgroundColor={theme(c, index)} dimColor={c.kind === 'buffer'}>
+              ? <Text key={`ctx-${index}`} backgroundColor={theme(c)} dimColor={c.kind === 'buffer'}>
                   {(c.kind === 'buffer' ? ':' : ' ').repeat(cells[index]!)}
                 </Text>
               : '')}
@@ -739,7 +743,7 @@ export const register: Register = on => {
           <Box flexDirection="row" columnGap={2} flexWrap="wrap">
             {ordered.map((c, index) => (
               <Text key={`ctx-row-${index}`}>
-                <Text backgroundColor={theme(c, index)} dimColor={c.kind === 'buffer'}>{c.kind === 'buffer' ? '::' : '  '}</Text> <Text dimColor={c.kind !== 'used'}>{label(c)} {compact(c.tokens)} {share(c.tokens)}</Text>
+                <Text backgroundColor={theme(c)} dimColor={c.kind === 'buffer'}>{c.kind === 'buffer' ? '::' : '  '}</Text> <Text dimColor={c.kind !== 'used'}>{label(c)} {compact(c.tokens)} {share(c.tokens)}</Text>
               </Text>
             ))}
           </Box>
