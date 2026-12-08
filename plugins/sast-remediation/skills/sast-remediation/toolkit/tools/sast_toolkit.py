@@ -317,11 +317,31 @@ class ValidationReport:
         else:
             self.warn(f"{message} (migration may be needed)")
 
+    def causes(self) -> list[str]:
+        """자주 함께 나오는 오류·경고를 원인별로 묶어 다음 할 일 한 줄씩. 메시지 자체는 그대로 둔다."""
+        groups = (
+            ("verification is stale", "봉인 뒤 소스가 다시 바뀜", "그 항목을 다시 검증하고 seal-verification을 다시 실행"),
+            ("verification is unbound", "검증했지만 소스 스냅샷에 봉인하지 않음", "snapshot 후 seal-verification 실행"),
+            ("run sync", "생성물(미러·결정 기록·사용 가이드)이 데이터보다 오래됨", "sync 한 번이면 함께 해결"),
+            ("mirror is stale", "생성물(미러·결정 기록·사용 가이드)이 데이터보다 오래됨", "sync 한 번이면 함께 해결"),
+            ("index is stale", "생성물(미러·결정 기록·사용 가이드)이 데이터보다 오래됨", "sync 한 번이면 함께 해결"),
+            ("same sourceMapping.fingerprint", "서로 다른 검출이 같은 지문을 가짐", "지문 재료를 01-initialize 규칙대로 다시 만듦"),
+        )
+        counts: dict[tuple[str, str], int] = {}
+        for message in self.errors + self.warnings:
+            for needle, cause, action in groups:
+                if needle in message:
+                    counts[(cause, action)] = counts.get((cause, action), 0) + 1
+                    break
+        return [f"{cause} {count}건 → {action}" for (cause, action), count in counts.items()]
+
     def print(self) -> None:
         for message in self.errors:
             print(f"ERROR: {message}")
         for message in self.warnings:
             print(f"WARN: {message}")
+        for line in self.causes():
+            print(f"CAUSE: {line}")
         if not self.errors:
             print(f"OK: validation completed with {len(self.warnings)} warning(s)")
         else:
@@ -1502,6 +1522,7 @@ def validate_findings(report: ValidationReport, findings: Any) -> tuple[list[Any
         return [], set()
     ids: set[str] = set()
     sequences: set[int] = set()
+    fingerprint_owners: dict[str, list[str]] = {}
     for index, raw in enumerate(finding_list):
         item = require_mapping(report, raw, f"findings[{index}]")
         finding_id = str(item.get("id", ""))
@@ -1541,6 +1562,9 @@ def validate_findings(report: ValidationReport, findings: Any) -> tuple[list[Any
                 "but sourceMapping.fingerprint is empty; "
                 "fingerprints are required for cross-round carry-over"
             )
+        fingerprint = str(source_mapping.get("fingerprint", "")).strip()
+        if fingerprint:
+            fingerprint_owners.setdefault(fingerprint, []).append(str(finding_id))
         if item.get("suggestedConclusion") not in CONCLUSION_VALUES:
             report.error(
                 f"finding {finding_id} has invalid suggestedConclusion: "
@@ -1548,6 +1572,12 @@ def validate_findings(report: ValidationReport, findings: Any) -> tuple[list[Any
             )
         require_mapping(report, item.get("report"), f"finding {finding_id}.report")
         require_mapping(report, item.get("grouping"), f"finding {finding_id}.grouping")
+    # 지문이 겹치면 다음 차수에 어느 검출을 이어받을지 정할 수 없다(06은 다중 후보를 자동 이월하지 않는다).
+    for fingerprint, owners in fingerprint_owners.items():
+        if len(owners) > 1:
+            shown = ", ".join(owners[:5]) + (f" 외 {len(owners) - 5}건" if len(owners) > 5 else "")
+            report.warn(f"findings {shown} have the same sourceMapping.fingerprint; "
+                        "include the project-relative path and number repeats (#2, #3) as in 01-initialize")
     return finding_list, ids
 
 

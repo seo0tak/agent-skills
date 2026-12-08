@@ -262,10 +262,19 @@ class Workspace:
                   "progress": copy.deepcopy(item)}
         if args.path:
             record["sourceSnapshot"] = self.capture(args.id, args.path)
+        branch = current_branch(self.project_root)
+        record.pop("branch", None)  # 이전 기록의 브랜치를 이어받지 않는다
+        if branch:
+            record["branch"] = branch
         state["checkpoints"][args.id] = record
         state["updatedAt"] = now()
         save_json(self.state_path, state)
-        return {"ok": True, "checkpoint": record}
+        out = {"ok": True, "checkpoint": record}
+        if args.phase == "before-edit" and branch in DEFAULT_BRANCHES:
+            # 막지 않는다. 브랜치 규칙은 조직마다 다르므로 알리고 사용자가 정한다.
+            out["warnings"] = [f"source edits are about to land on the default branch '{branch}'; "
+                               "confirm with the user or create a work branch first"]
+        return out
 
     def results(self):
         directory = safe_record(self.root, "security-results")
@@ -471,6 +480,25 @@ class Workspace:
                 # freshness, agreement and unfinished checkpoints. Policy review remains separate.
                 "selectedReadyForCompletion": bool(in_scope) and not bool(candidates & in_scope),
                 "warnings": self.result_warnings}
+
+
+DEFAULT_BRANCHES = {"main", "master"}
+
+
+def current_branch(project_root):
+    """프로젝트의 현재 git 브랜치 이름. git을 실행하지 않고 HEAD 파일만 읽는다. 알 수 없으면 None."""
+    git = Path(project_root) / ".git"
+    try:
+        if git.is_file():  # worktree·submodule: "gitdir: <경로>"
+            pointer = git.read_text(encoding="utf-8").strip()
+            if not pointer.startswith("gitdir:"):
+                return None
+            git = (Path(project_root) / pointer[len("gitdir:"):].strip()).resolve()
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    prefix = "ref: refs/heads/"
+    return head[len(prefix):] if head.startswith(prefix) else None
 
 
 def parse_args():

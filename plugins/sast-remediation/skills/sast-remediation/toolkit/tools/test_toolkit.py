@@ -410,6 +410,32 @@ class BaselineTests(ToolkitCase):
         self.assertEqual(code, 0, out)
 
 
+class ValidateGuidanceTests(ToolkitCase):
+    def test_duplicate_fingerprints_warn_with_material_rule(self) -> None:
+        self.load_examples()
+        findings = read_json(self.data / "findings.json")
+        twin = json.loads(json.dumps(findings[0]))
+        twin["id"] = "SAMPLE-DUP"
+        findings.append(twin)
+        write_json(self.data / "findings.json", findings)
+        _, out = self.validate()
+        self.assert_warn(out, "same sourceMapping.fingerprint")
+        self.assertIn("SAMPLE-DUP", out)
+        self.assertIn("#2, #3", out)
+
+    def test_causes_group_messages_before_final_line(self) -> None:
+        self.load_examples()
+        progress = read_json(self.data / "progress.json")
+        progress["generatedAt"] = "changed-after-sync"
+        write_json(self.data / "progress.json", progress)
+        _, out = self.validate()
+        lines = out.strip().splitlines()
+        causes = [line for line in lines if line.startswith("CAUSE:")]
+        self.assertTrue(causes, out)
+        self.assertIn("sync", causes[0])
+        self.assertLess(lines.index(causes[-1]), len(lines) - 1)
+
+
 class InterruptionTests(ToolkitCase):
     def test_half_written_progress_is_named(self) -> None:
         original = '{"schemaVersion": "1.0", "items": {'

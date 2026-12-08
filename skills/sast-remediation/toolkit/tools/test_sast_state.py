@@ -242,6 +242,35 @@ class StateTests(unittest.TestCase):
         self.assertIn("SAMPLE-001", status["resumeCandidates"])
         self.assertEqual(status["checkpoints"]["SAMPLE-001"]["note"], "Stopped before edit")
 
+    def test_checkpoint_records_branch_and_warns_on_default_branch_without_git(self):
+        git = self.project / ".git"
+        git.mkdir()
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        out = self.run_state("checkpoint", "--id", "SAMPLE-001", "--note", "before", "--next-action", "edit")
+        self.assertEqual(out["checkpoint"]["branch"], "main")
+        self.assertIn("default branch 'main'", out["warnings"][0])
+        after = self.run_state("checkpoint", "--id", "SAMPLE-001", "--phase", "after-edit",
+                               "--note", "after", "--next-action", "verify")
+        self.assertNotIn("warnings", after)
+        (git / "HEAD").write_text("ref: refs/heads/fix/sast-wave-1\n")
+        work = self.run_state("checkpoint", "--id", "SAMPLE-001", "--note", "again", "--next-action", "edit")
+        self.assertEqual(work["checkpoint"]["branch"], "fix/sast-wave-1")
+        self.assertNotIn("warnings", work)
+        self.assertEqual(self.run_state("status")["checkpoints"]["SAMPLE-001"]["branch"], "fix/sast-wave-1")
+
+    def test_checkpoint_branch_follows_worktree_pointer_and_skips_detached_head(self):
+        real = self.project / "repo-gitdir"
+        real.mkdir()
+        (real / "HEAD").write_text("ref: refs/heads/master\n")
+        (self.project / ".git").write_text("gitdir: repo-gitdir\n")
+        out = self.run_state("checkpoint", "--id", "SAMPLE-001", "--note", "n", "--next-action", "a")
+        self.assertEqual(out["checkpoint"]["branch"], "master")
+        self.assertIn("warnings", out)
+        (real / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n")
+        detached = self.run_state("checkpoint", "--id", "SAMPLE-001", "--note", "n", "--next-action", "a")
+        self.assertNotIn("branch", detached["checkpoint"])
+        self.assertNotIn("warnings", detached)
+
     def test_source_change_rejects_verified_binding_without_result_change(self):
         self.run_state("snapshot", "--id", "SAMPLE-001", "--path", "service.py")
         self.mark_verified_now()

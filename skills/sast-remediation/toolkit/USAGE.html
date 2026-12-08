@@ -276,6 +276,10 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <pre><code>prompts/06-carry-over.md를 수행해줘. 이전 차수는 ../sast-previous/에 있어.</code></pre>
 <p>이전 오탐·예외는 검증 근거와 현재 코드·정책·외부 규격의 유효성을 확인한 뒤 결론을 재사용합니다. 새 차수의 검증 완료는 현재 소스에서 다시 확인합니다. 이전에만 있던 항목은 “이번 차수 미검출”이며, 검사 범위를 확인하지 않고 “해소”로 단정하지 않습니다.</p>
 <p>AI는 자료로 확인할 수 없는 업무 사실만 한 번에 하나씩 묻습니다. 선택지에는 동작 차이와 위험이 포함되며 “모르겠다”도 가능합니다. 미확인 기본안에 관찰 로그 등의 변경이 필요하면 그 방법과 영향까지 승인된 범위에서 적용합니다. 답변이나 권한이 없으면 해당 항목을 보류합니다.</p>
+<p>재검사를 맡길 소스는 작업 브랜치에서 묶습니다. 최상위 폴더 이름을 이전 차수에 넣은 압축과 같게 맞춰야 보고서의 경로가 이전 결과와 같아집니다.</p>
+<pre><code>git archive --format=zip --prefix=&lt;이전 압축의 최상위 폴더&gt;/ \
+  -o &lt;저장 경로&gt;.zip &lt;작업 브랜치&gt;</code></pre>
+<p><code>git archive</code>는 커밋된 내용만 묶습니다. 커밋하지 않은 변경, 추적하지 않는 파일, git에 올리지 않는 툴킷 폴더는 빠집니다.</p>
 <p>결정 정본은 <code>data/decisions.json</code>입니다. <code>project/DECISION_LOG.md</code>는 <code>sync</code>가 만드는 읽기용 기록입니다. 같은 범위의 유효한 정책은 재사용하지만, 기한이나 새 증거가 생기면 다시 확인합니다.</p>
 </section>
 <section id="s5">
@@ -348,7 +352,7 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <p><code>prompts/04-reconcile-results.md</code>는 브라우저 검토 내용을 정본에 반영합니다. <code>prompts/05-final-evidence.md</code>는 <code>templates/evidence-columns.md</code>에 따라 제출용 xlsx 4종을 만듭니다. 파일명은 프로필의 <code>evidence.outputs</code>에서 정합니다.</p>
 <p>제출 전에는 다음을 함께 확인하세요.</p>
 <ol>
-<li><p><code>validate --strict</code>의 오류와 경고</p></li>
+<li><p><code>validate --strict</code>의 오류와 경고. 끝의 <code>CAUSE:</code> 줄이 원인별 건수와 다음 할 일을 묶어 보여 줍니다(봉인 뒤 소스 변경, 봉인 안 함, sync 필요, 지문 겹침).</p></li>
 <li><p><code>sast_state.py status</code>의 중간 작업·오래된 검증·연결 없는 검증</p></li>
 <li><p>실제 테스트 결과, 미검증·예외·운영 조치의 표시</p></li>
 <li><p>제출 파일의 수치·근거·표현과 사용자 검토</p></li>
