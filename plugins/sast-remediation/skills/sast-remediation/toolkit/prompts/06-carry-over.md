@@ -16,6 +16,20 @@
 - 새 차수의 data/findings.json과 현재 소스
 이전 차수 경로가 없으면 AI가 사용자에게 그 경로를 묻습니다.
 
+먼저 툴킷 디렉터리에서 두 차수를 기계적으로 대조합니다(읽기 전용, `--out`은 새 파일만 만듦).
+python3 tools/sast_toolkit.py compare --prev <이전 툴킷 경로> --out <새 경로>.csv
+출력의 lists는 다음 판단의 입력입니다. 매칭 단계 same-code만 같은 검출이며, needsHumanMatch의
+same-code-ambiguous(같은 코드가 여러 건인데 이전 결과가 서로 다름)·same-code-spacing(안쪽 공백이
+다름)·same-snippet(검출 줄을 못 찾음)·
+same-function·same-file·moved-file은 후보입니다. 변경 종류는 이전 결과의 changeType만 쓰며
+기록이 없으면 unrecorded(결과 있음) 또는 untouched(결과 없음)로 나옵니다. 문장에서 추측하지 않습니다.
+- carryOverCandidates: 같은 코드로 다시 잡힌 이전 오탐·예외·운영 조치. 아래 이월 판단을 거칩니다.
+- changedButRedetected: 고쳤거나(fix·removal) 예방 변경(prevention)했는데 다시 잡힌 항목.
+- goneWithoutChange: 소스 변경 없이 사라진 항목(변경 없음·손대지 않음·운영 조치). 조치 효과로 세지 않습니다.
+- goneChangeUnrecorded: 사라졌지만 이전 변경 종류가 기록되지 않은 항목. 이전 결과를 확인합니다.
+- newNearPreviousChange: 이전에 바꾼 파일·함수에서 새로 잡힌 항목. 이전 조치의 부수 효과인지 봅니다.
+- scopeTransitions: 위험도가 바뀌어 처리 범위를 넘나든 같은 검출. 사라짐·신규로 세지 않습니다.
+
 매칭 순서
 1. sourceMapping.fingerprint 동일
 2. 체커 코드 + 현재 파일 + 현재 함수 동일
@@ -46,7 +60,7 @@
   확인 전에는 결론만 참고하고 analyzed 또는 needs-review로 둡니다.
 - 매칭되지 않은 새 항목: 신규 검출로 둡니다.
 - 이전에만 있는 항목: “이번 차수 미검출” 목록에 기록하고 새 findings에
-  추가하지 않습니다. 검사 범위·규칙·실행 성공을 확인하지 않은 미검출을
+  추가하지 않습니다. 이전에 소스를 바꾸지 않은 항목(goneWithoutChange)은 따로 표시합니다. 검사 범위·규칙·실행 성공을 확인하지 않은 미검출을
   “수정 완료”나 “검증 완료”로 표현하지 않습니다.
 
 기록과 확인

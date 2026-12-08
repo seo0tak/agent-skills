@@ -23,8 +23,10 @@ from pathlib import Path
 
 try:
     from .sast_scope import resolve_scope, scope_bucket, scope_summary
+    from . import sast_compare
 except ImportError:
     from sast_scope import resolve_scope, scope_bucket, scope_summary
+    import sast_compare
 
 TOOLKIT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {"input", "__pycache__", ".git"}
@@ -434,6 +436,303 @@ class ValidateGuidanceTests(ToolkitCase):
         self.assertTrue(causes, out)
         self.assertIn("sync", causes[0])
         self.assertLess(lines.index(causes[-1]), len(lines) - 1)
+
+
+def finding(fid: str, seq: int, checker: str, path: str, function: str, line: int, code: str,
+            risk: str = "high") -> dict:
+    return {
+        "id": fid, "sequence": seq, "risk": {"level": risk}, "checker": {"code": checker},
+        "location": {"reportedFile": "D:\\export-01\\" + path.replace("/", "\\"),
+                     "reportedLine": line, "reportedFunction": function},
+        "report": {"detectedCode": f"{line - 1}. // before\n{line}. {code}\n{line + 1}. }}"},
+        "sourceMapping": {"currentFile": path, "currentFunction": function, "currentLine": line},
+    }
+
+
+def result(fid: str, conclusion: str, change: str | None) -> dict:
+    value = {"id": fid, "conclusion": conclusion}
+    if change is not None:
+        value["changeType"] = change
+    return value
+
+
+class CompareMatchingTests(unittest.TestCase):
+    def run_compare(self, prev, new, results=None, progress=None, in_scope=lambda _f: True):
+        return sast_compare.compare(prev, results or {}, progress or {}, new, in_scope)
+
+    def test_detected_line_uses_reported_line_without_whitespace(self) -> None:
+        item = finding("A", 1, "C", "src/a.js", "f", 10, "if ( x == null )  return;")
+        self.assertEqual(sast_compare.detected_line(item), ("if(x==null)return;", True))
+        item["location"]["reportedLine"] = 99
+        code, exact = sast_compare.detected_line(item)
+        self.assertFalse(exact)
+        self.assertTrue(code.startswith("9.//before") and code.endswith("11.}"))
+
+    def test_stages_fall_back_in_order_and_only_same_code_is_settled(self) -> None:
+        prev = [
+            finding("P1", 1, "NULL", "src/a.js", "load", 10, "x.use()"),
+            finding("P2", 2, "NULL", "src/a.js", "save", 20, "y.use()"),
+            finding("P3", 3, "XSS", "src/a.js", "render", 30, "el.innerHTML = v"),
+            finding("P4", 4, "REGEX", "src/old/b.js", "check", 40, "re.test(v)"),
+        ]
+        new = [
+            finding("N1", 1, "NULL", "src/a.js", "load", 12, "x.use()"),          # 줄만 밀림
+            finding("N2", 2, "NULL", "src/a.js", "save", 25, "y.use(z)"),         # 같은 함수에서 코드 변경
+            finding("N3", 3, "XSS", "src/a.js", "draw", 31, "el.innerHTML = w"),  # 같은 파일
+            finding("N4", 4, "REGEX", "src/new/b.js", "check", 40, "re.test(v)"),  # 폴더 이동
+            finding("N5", 5, "SQL", "src/c.js", "q", 5, "db.run(s)"),
+        ]
+        out = self.run_compare(prev, new)
+        stages = {row["newId"]: (row["prevId"], row["stage"]) for row in out["rows"] if row["newId"]}
+        self.assertEqual(stages["N1"], ("P1", "same-code"))
+        self.assertEqual(stages["N2"], ("P2", "same-function"))
+        self.assertEqual(stages["N3"], ("P3", "same-file"))
+        self.assertEqual(stages["N4"], ("P4", "moved-file"))
+        self.assertEqual(stages["N5"], ("", "new"))
+        self.assertEqual(out["counts"]["byStage"],
+                         {"same-code": 1, "same-code-ambiguous": 0, "same-code-spacing": 0,
+                          "same-snippet": 0, "same-function": 1, "same-file": 1, "moved-file": 1})
+        self.assertEqual({link["newId"] for link in out["lists"]["needsHumanMatch"]}, {"N2", "N3", "N4"})
+
+    def test_repeated_keys_pair_by_count_in_sequence_order(self) -> None:
+        prev = [finding(f"P{i}", i, "C", "src/a.js", "f", 10 + i, "dup()") for i in (3, 1, 2)]
+        new = [finding(f"N{i}", i, "C", "src/a.js", "f", 20 + i, "dup()") for i in (2, 1)]
+        out = self.run_compare(prev, new)
+        pairs = {row["newId"]: row["prevId"] for row in out["rows"] if row["newId"]}
+        self.assertEqual(pairs, {"N1": "P1", "N2": "P2"})
+        self.assertEqual([row["prevId"] for row in out["rows"] if row["stage"] == "gone"], ["P3"])
+        self.assertEqual(out["lists"]["goneWithoutChange"], ["P3"])
+
+    def test_previous_change_type_drives_lists_without_guessing(self) -> None:
+        prev = [
+            finding("FIXED", 1, "C", "src/a.js", "f", 10, "a()"),
+            finding("PREV", 2, "C", "src/b.js", "g", 10, "b()"),
+            finding("FP", 3, "C", "src/c.js", "h", 10, "c()"),
+            finding("FP2", 4, "C", "src/d.js", "k", 10, "d()"),
+            finding("SAME", 5, "C", "src/e.js", "m", 10, "e()"),
+            finding("NOREC", 6, "C", "src/f.js", "n", 10, "f()"),
+            finding("UNTOUCHED", 7, "C", "src/g.js", "o", 10, "g()"),
+        ]
+        new = [
+            finding("N1", 1, "C", "src/a.js", "f", 10, "a()"),
+            finding("N2", 2, "C", "src/c.js", "h", 10, "c()"),
+            finding("N3", 3, "C", "src/d.js", "k", 10, "d2()"),
+            finding("N4", 4, "VOL", "src/b.js", "g", 11, "volatile b"),
+        ]
+        results = {
+            "FIXED": result("FIXED", "fix", "fix"),
+            "PREV": result("PREV", "false-positive", "prevention"),
+            "FP": result("FP", "false-positive", "none"),
+            "FP2": result("FP2", "exception", "none"),
+            "SAME": result("SAME", "false-positive", "none"),
+            "NOREC": result("NOREC", "fix", None),
+        }
+        out = self.run_compare(prev, new, results)
+        lists = out["lists"]
+        self.assertEqual([x["prevId"] for x in lists["changedButRedetected"]], ["FIXED"])
+        self.assertEqual([x["prevId"] for x in lists["carryOverCandidates"]], ["FP"])
+        self.assertIn("FP2", [x["prevId"] for x in lists["needsHumanMatch"]])
+        self.assertEqual(lists["goneWithoutChange"], ["SAME", "UNTOUCHED"])
+        self.assertEqual(lists["goneChangeUnrecorded"], ["NOREC"])
+        self.assertEqual(lists["newNearPreviousChange"], [{"newId": "N4", "prevIds": ["PREV"]}])
+        self.assertEqual(out["byPreviousChange"]["prevention"], {"gone": 1, "same-code": 0, "candidate": 0})
+        self.assertEqual(out["byPreviousChange"]["untouched"]["gone"], 1)
+
+    def test_scope_filter_applies_to_both_rounds(self) -> None:
+        prev = [finding("P1", 1, "C", "src/a.js", "f", 1, "a()", risk="low")]
+        new = [finding("N1", 1, "C", "src/a.js", "f", 1, "a()", risk="low"),
+               finding("N2", 2, "C", "src/b.js", "f", 1, "b()", risk="high")]
+        out = self.run_compare(prev, new, in_scope=lambda f: f["risk"]["level"] == "high")
+        self.assertEqual(out["counts"], {"previous": 0, "current": 1, "matched": 0, "new": 1, "gone": 0,
+                                         "scopeTransitions": 0,
+                                         "byStage": {stage: 0 for stage in sast_compare.STAGES}})
+
+    def test_risk_change_across_scope_is_a_transition_not_gone_or_new(self) -> None:
+        high = lambda f: f["risk"]["level"] == "high"
+        prev = [finding("P1", 1, "C", "src/a.js", "f", 1, "a()", risk="high"),
+                finding("P2", 2, "C", "src/b.js", "g", 1, "b()", risk="low")]
+        new = [finding("N1", 1, "C", "src/a.js", "f", 1, "a()", risk="low"),
+               finding("N2", 2, "C", "src/b.js", "g", 1, "b()", risk="high")]
+        out = self.run_compare(prev, new, {"P1": result("P1", "false-positive", "none")}, in_scope=high)
+        self.assertEqual(out["lists"]["goneWithoutChange"], [])
+        self.assertEqual(out["counts"]["new"], 0)
+        self.assertEqual(out["counts"]["gone"], 0)
+        self.assertEqual([(x["prevId"], x["scopeChange"]) for x in out["lists"]["scopeTransitions"]],
+                         [("P1", "left-scope"), ("P2", "entered-scope")])
+
+    def test_repeated_code_prefers_same_function_and_flags_mixed_outcomes(self) -> None:
+        prev = [finding("PF", 1, "C", "src/a.js", "f", 10, "x()"),
+                finding("PG", 2, "C", "src/a.js", "g", 20, "x()")]
+        results = {"PF": result("PF", "false-positive", "none"), "PG": result("PG", "fix", "fix")}
+        out = self.run_compare(prev, [finding("NG", 1, "C", "src/a.js", "g", 21, "x()")], results)
+        self.assertEqual(out["rows"][-1]["prevId"], "PG")
+        self.assertEqual([x["prevId"] for x in out["lists"]["changedButRedetected"]], ["PG"])
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+        # 함수 정보가 없으면 어느 쪽인지 모르므로 이전 결과가 다른 묶음은 후보로 둔다
+        for item in prev:
+            item["sourceMapping"]["currentFunction"] = item["location"]["reportedFunction"] = ""
+        lone = finding("N", 1, "C", "src/a.js", "", 30, "x()")
+        out = self.run_compare(prev, [lone], results)
+        self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-code-ambiguous")
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+        # 이전 결과가 모두 같으면 어느 것과 짝지어도 같으므로 확정한다
+        same = {"PF": result("PF", "false-positive", "none"), "PG": result("PG", "false-positive", "none")}
+        out = self.run_compare(prev, [lone], same)
+        self.assertEqual(len(out["lists"]["carryOverCandidates"]), 1)
+
+    def test_empty_function_is_not_identity_evidence(self) -> None:
+        prev = [finding("UNKNOWN", 1, "C", "src/a.js", "", 10, "x()"),
+                finding("FIXED", 2, "C", "src/a.js", "g", 20, "x()")]
+        results = {"UNKNOWN": result("UNKNOWN", "false-positive", "none"), "FIXED": result("FIXED", "fix", "fix")}
+        out = self.run_compare(prev, [finding("N", 1, "C", "src/a.js", "", 30, "x()")], results)
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+        self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-code-ambiguous")
+
+    def test_whitespace_inside_literals_is_not_settled_as_same_code(self) -> None:
+        prev = [finding("P", 1, "REGEX", "src/a.js", "f", 10, 're.test("a b")')]
+        results = {"P": result("P", "false-positive", "none")}
+        out = self.run_compare(prev, [finding("N", 1, "REGEX", "src/a.js", "f", 10, 're.test("ab")')], results)
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+        self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-code-spacing")
+        for changed in ('re.test("a  b")', 're.test("a\tb")', 're.test( "a b")'):
+            out = self.run_compare(prev, [finding("N", 1, "REGEX", "src/a.js", "f", 10, changed)], results)
+            self.assertEqual(out["lists"]["carryOverCandidates"], [], changed)
+            self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-code-spacing", changed)
+        # 들여쓰기·줄 끝 공백만 다르면 같은 코드다
+        out = self.run_compare(prev, [finding("N", 1, "REGEX", "src/a.js", "f", 10, '\t  re.test("a b")  ')], results)
+        self.assertEqual(len(out["lists"]["carryOverCandidates"]), 1)
+
+    def test_gone_operations_item_counts_as_gone_without_source_change(self) -> None:
+        prev = [finding("OPS", 1, "C", "src/a.js", "f", 1, "secret()")]
+        out = self.run_compare(prev, [], {"OPS": result("OPS", "operations", "operations")})
+        self.assertEqual(out["lists"]["goneWithoutChange"], ["OPS"])
+        self.assertEqual(out["rows"][0]["prevChangeType"], "operations")
+
+    def test_fallback_snippets_are_compared_whole_and_only_as_candidates(self) -> None:
+        context = "keep(); " * 40
+        prev = [finding("P", 1, "C", "src/a.js", "f", 10, "x()")]
+        new = [finding("N", 1, "C", "src/a.js", "f", 10, "x()")]
+        prev[0]["report"]["detectedCode"] = context + "safe(v)"
+        new[0]["report"]["detectedCode"] = context + "unsafe(v)"
+        results = {"P": result("P", "false-positive", "none")}
+        out = self.run_compare(prev, new, results)
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+        self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-function")
+        new[0]["report"]["detectedCode"] = context + "safe(v)"
+        out = self.run_compare(prev, new, results)
+        self.assertEqual(out["lists"]["needsHumanMatch"][0]["stage"], "same-snippet")
+        self.assertEqual(out["lists"]["carryOverCandidates"], [])
+
+    def test_write_new_file_never_replaces_an_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "out.csv"
+            sast_compare.write_new_file(target, "first")
+            with self.assertRaises(FileExistsError):
+                sast_compare.write_new_file(target, "second")
+            self.assertEqual(target.read_text(encoding="utf-8"), "first")
+            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["out.csv"])
+
+
+class CompareCommandTests(ToolkitCase):
+    def make_previous(self) -> Path:
+        prev = Path(self._tmp.name) / "round-1" / "toolkit"
+        (prev / "data").mkdir(parents=True)
+        (prev / "security-results").mkdir()
+        write_json(prev / "data/findings.json", [
+            finding("OLD-1", 1, "C", "src/a.js", "f", 10, "a()"),
+            finding("OLD-2", 2, "C", "src/b.js", "g", 10, "b()", risk="low"),
+        ])
+        write_json(prev / "security-results/OLD-1.json", result("OLD-1", "fix", "fix"))
+        return prev
+
+    def test_compare_prints_summary_and_writes_new_csv_only(self) -> None:
+        write_json(self.data / "findings.json", [finding("NEW-1", 1, "C", "src/a.js", "f", 11, "a()")])
+        prev = self.make_previous()
+        before = read_json(self.data / "findings.json")
+        out_path = Path(self._tmp.name) / "compare.csv"
+        proc = self.run_tool("compare", "--prev", str(prev), "--out", str(out_path))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        summary = json.loads(proc.stdout)
+        self.assertNotIn("rows", summary)
+        self.assertEqual(summary["counts"]["matched"], 1)
+        self.assertEqual(summary["lists"]["changedButRedetected"][0]["prevId"], "OLD-1")
+        text = out_path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("newId,prevId,stage,"))
+        self.assertIn("NEW-1,OLD-1,same-code", text)
+        self.assertEqual(read_json(self.data / "findings.json"), before)
+        again = self.run_tool("compare", "--prev", str(prev), "--out", str(out_path))
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("already exists", again.stderr)
+        self.assertEqual(out_path.read_text(encoding="utf-8"), text)
+
+    def test_compare_min_risk_and_input_checks(self) -> None:
+        write_json(self.data / "findings.json", [finding("NEW-1", 1, "C", "src/a.js", "f", 11, "a()")])
+        prev = self.make_previous()
+        proc = self.run_tool("compare", "--prev", str(prev), "--min-risk", "high")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["counts"]["previous"], 1)
+        all_levels = json.loads(self.run_tool("compare", "--prev", str(prev)).stdout)
+        self.assertEqual(all_levels["counts"]["previous"], 2)
+        self.assertNotEqual(self.run_tool("compare").returncode, 0)
+        self.assertIn("not this one", self.run_tool("compare", "--prev", str(self.root)).stderr)
+        self.assertIn("not found", self.run_tool("compare", "--prev", str(self.root.parent)).stderr)
+
+
+class ChangeRecordTests(ToolkitCase):
+    def result_record(self) -> dict:
+        self.load_examples()
+        return read_json(self.root / "security-results/SAMPLE-001.json")
+
+    def store(self, value: dict) -> str:
+        write_json(self.root / "security-results/SAMPLE-001.json", value)
+        self.assertEqual(self.run_tool("sync").returncode, 0)
+        return self.validate()[1]
+
+    def test_example_records_change_type_and_runtime_check(self) -> None:
+        value = self.result_record()
+        self.assertEqual(value["changeType"], "fix")
+        self.assertNotIn("changeType", self.validate()[1])
+
+    def test_missing_change_type_warns_for_completed_changes(self) -> None:
+        value = self.result_record()
+        del value["changeType"]
+        out = self.store(value)
+        self.assert_warn(out, "has no changeType")
+        self.assertIn("CAUSE: 결과에 변경 종류가 없음 1건", out)
+
+    def test_change_type_contradictions_warn(self) -> None:
+        value = self.result_record()
+        value["changeType"] = "none"
+        out = self.store(value)
+        self.assert_warn(out, "changeType is none (no source change) but resultFiles lists files")
+        value["changeType"], value["resultFiles"] = "fix", []
+        self.assert_warn(self.store(value), "changeType is fix but resultFiles is empty")
+        value["conclusion"], value["resultFiles"] = "false-positive", ["src/application/ExampleService.ext"]
+        progress = read_json(self.data / "progress.json")
+        progress["items"]["SAMPLE-001"]["conclusion"] = "false-positive"
+        write_json(self.data / "progress.json", progress)
+        self.assert_warn(self.store(value), "a change on a false positive or exception is prevention")
+
+    def test_schema_rejects_bad_change_fields(self) -> None:
+        value = self.result_record()
+        value["changeType"] = "lombok"
+        value["commits"] = ["NOT-A-HASH"]
+        value["verification"]["runtimeCheck"] = {"status": "pending-deploy", "note": "", "extra": 1}
+        write_json(self.root / "security-results/SAMPLE-001.json", value)
+        _, out = self.validate()
+        self.assert_error(out, "changeType")
+        self.assertIn("commits[0] does not match", out)
+        self.assertIn("runtimeCheck.extra is not allowed", out)
+
+    def test_pending_runtime_check_needs_note(self) -> None:
+        value = self.result_record()
+        value["verification"]["runtimeCheck"] = {"status": "no-data", "note": " "}
+        self.assert_warn(self.store(value), "runtimeCheck is no-data without a note")
+        value["commits"] = ["8227c1a", "0123456789abcdef0123456789abcdef01234567"]
+        value["verification"]["runtimeCheck"] = {"status": "done-local", "note": ""}
+        out = self.store(value)
+        self.assertNotIn("runtimeCheck", out)
+        self.assertNotIn("commits", out)
 
 
 class InterruptionTests(ToolkitCase):

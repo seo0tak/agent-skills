@@ -274,6 +274,9 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <h2>3. 이전 차수와 정책 — 06, 02</h2>
 <p>이전 차수 자료가 있으면 그 툴킷 또는 백업 경로를 알려주세요.</p>
 <pre><code>prompts/06-carry-over.md를 수행해줘. 이전 차수는 ../sast-previous/에 있어.</code></pre>
+<p>AI는 먼저 <code>compare</code>로 두 차수의 검출을 맞춥니다. 스캐너는 재검사 때 ID를 새로 붙이므로 체커·파일·검출 줄 코드로 맞추고, 같은 코드가 아닌 매칭은 사람이 확인할 후보로 둡니다. 결과에는 다시 잡힌 조치 항목, 이월 후보, 소스 변경 없이 사라진 항목이 따로 나옵니다.</p>
+<pre><code>python3 tools/sast_toolkit.py compare --prev ../sast-previous \
+  --out ../compare-round2.csv</code></pre>
 <p>이전 오탐·예외는 검증 근거와 현재 코드·정책·외부 규격의 유효성을 확인한 뒤 결론을 재사용합니다. 새 차수의 검증 완료는 현재 소스에서 다시 확인합니다. 이전에만 있던 항목은 “이번 차수 미검출”이며, 검사 범위를 확인하지 않고 “해소”로 단정하지 않습니다.</p>
 <p>AI는 자료로 확인할 수 없는 업무 사실만 한 번에 하나씩 묻습니다. 선택지에는 동작 차이와 위험이 포함되며 “모르겠다”도 가능합니다. 미확인 기본안에 관찰 로그 등의 변경이 필요하면 그 방법과 영향까지 승인된 범위에서 적용합니다. 답변이나 권한이 없으면 해당 항목을 보류합니다.</p>
 <p>재검사를 맡길 소스는 작업 브랜치에서 묶습니다. 최상위 폴더 이름을 이전 차수에 넣은 압축과 같게 맞춰야 보고서의 경로가 이전 결과와 같아집니다.</p>
@@ -288,7 +291,7 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <p>작업 그룹은 <code>grouping.workGroup</code>으로 묶은 분류 단위입니다. 조치 실행은 이번 요청에서 처리하도록 승인된 범위이며 하나 이상의 작업 그룹을 포함할 수 있습니다.</p>
 <pre><code>prompts/03-remediation-wave.md에 따라 적용된 처리 범위 안에서 WG-003을 처리해줘.</code></pre>
 <pre><code>승인한 범위에서 그룹 3개를 연속 처리해줘. 정책 질문은 해당 항목을 보류하고 모아서 알려줘.</code></pre>
-<p>AI는 수정 직전과 직후에 체크포인트를 저장하고, 검증 직전에 소스 스냅샷을 저장합니다. 검증을 실제 실행한 뒤 그 결과를 소스와 연결합니다. 스냅샷을 만드는 것과 테스트가 통과하는 것은 별개의 일입니다. 소스 수정과 외부 검증의 시작·실제 종료도 각각 기록합니다. 실패한 검증과 다음 재시도는 별도 이력으로 보존합니다. 명령 예와 저장 실패 시 처리는 <a href="docs/ACTIVITY_LOG.md">작업 이력과 실행 로그</a>를 따릅니다.</p>
+<p>AI는 수정 직전과 직후에 체크포인트를 저장하고, 검증 직전에 소스 스냅샷을 저장합니다. 검증을 실제 실행한 뒤 그 결과를 소스와 연결합니다. 스냅샷을 만드는 것과 테스트가 통과하는 것은 별개의 일입니다. 결과에는 변경 종류(<code>changeType</code>: 수정·예방 변경·삭제·운영 조치·변경 없음), 커밋 해시(<code>commits</code>), 화면·실행 확인 상태(<code>verification.runtimeCheck</code>)를 함께 남깁니다. 보고용 건수는 이 값으로 셉니다. 소스 수정과 외부 검증의 시작·실제 종료도 각각 기록합니다. 실패한 검증과 다음 재시도는 별도 이력으로 보존합니다. 명령 예와 저장 실패 시 처리는 <a href="docs/ACTIVITY_LOG.md">작업 이력과 실행 로그</a>를 따릅니다.</p>
 <p>연속 실행도 승인 범위 안에서만 이어집니다. 추가 권한, 공통 컴포넌트· 외부 규격 영향, 해결되지 않는 오류, 안전한 저장 불가 또는 사용자 중단 요청이 있으면 멈춥니다. 정책 질문이 있는 항목만 보류하고 독립 작업은 계속할 수 있습니다.</p>
 <p>혼합 작업 그룹은 <code>query --scope in-scope --group &lt;WG&gt;</code>로 항목별 대상을 나눕니다. 공통 수정이 범위 밖 항목에도 영향을 줬다는 이유만으로 그 항목을 자동 완료하지 않습니다.</p>
 <p>중요 변경·공통 코드·오탐·예외는 근거를 직접 검토하세요. 일부 항목만 표본으로 검토했다면 확인한 ID와 선정 기준을 기록하세요. 표본 검토는 나머지 항목의 안전성을 보장하지 않습니다.</p>
@@ -352,7 +355,7 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <p><code>prompts/04-reconcile-results.md</code>는 브라우저 검토 내용을 정본에 반영합니다. <code>prompts/05-final-evidence.md</code>는 <code>templates/evidence-columns.md</code>에 따라 제출용 xlsx 4종을 만듭니다. 파일명은 프로필의 <code>evidence.outputs</code>에서 정합니다.</p>
 <p>제출 전에는 다음을 함께 확인하세요.</p>
 <ol>
-<li><p><code>validate --strict</code>의 오류와 경고. 끝의 <code>CAUSE:</code> 줄이 원인별 건수와 다음 할 일을 묶어 보여 줍니다(봉인 뒤 소스 변경, 봉인 안 함, sync 필요, 지문 겹침).</p></li>
+<li><p><code>validate --strict</code>의 오류와 경고. 끝의 <code>CAUSE:</code> 줄이 원인별 건수와 다음 할 일을 묶어 보여 줍니다(봉인 뒤 소스 변경, 봉인 안 함, sync 필요, 지문 겹침, 변경 종류 미기록).</p></li>
 <li><p><code>sast_state.py status</code>의 중간 작업·오래된 검증·연결 없는 검증</p></li>
 <li><p>실제 테스트 결과, 미검증·예외·운영 조치의 표시</p></li>
 <li><p>제출 파일의 수치·근거·표현과 사용자 검토</p></li>
@@ -375,6 +378,8 @@ python3 tools/sast_toolkit.py scope</code></pre>
 <tr><td><code>python3 tools/sast_toolkit.py query --scope out-of-scope</code></td><td>범위 밖(<code>info</code> 포함) 조회</td></tr>
 <tr><td><code>python3 tools/sast_toolkit.py query --scope unknown</code></td><td>위험도 미확인·누락 조회</td></tr>
 <tr><td><code>python3 tools/sast_toolkit.py query --group &lt;WG&gt;</code></td><td>해당 그룹의 모든 진행상태 조회</td></tr>
+<tr><td><code>python3 tools/sast_toolkit.py compare --prev &lt;이전 툴킷&gt;</code></td><td>이전 차수와 검출 대조(요약만 출력)</td></tr>
+<tr><td><code>python3 tools/sast_toolkit.py compare --prev &lt;이전 툴킷&gt; --out &lt;새 파일&gt;.csv</code></td><td>대조표를 새 파일로 저장</td></tr>
 <tr><td><code>python3 tools/sast_state.py status</code></td><td>재개 후보·체크포인트·검증 신선도 확인</td></tr>
 <tr><td><code>python3 tools/sast_activity.py status</code></td><td>종료 미확인 시도·실패 이력·기록 상태를 읽기 전용 확인</td></tr>
 <tr><td><code>python3 tools/sast_activity.py query --id &lt;ID&gt;</code></td><td>해당 항목의 누적 기록 조회</td></tr>

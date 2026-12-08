@@ -104,6 +104,15 @@ AI는 먼저 체커가 어떤 조건을 검출하는지 확인하고, 현재 소
 prompts/06-carry-over.md를 수행해줘. 이전 차수는 ../sast-previous/에 있어.
 ```
 
+AI는 먼저 `compare`로 두 차수의 검출을 맞춥니다. 스캐너는 재검사 때 ID를 새로 붙이므로
+체커·파일·검출 줄 코드로 맞추고, 같은 코드가 아닌 매칭은 사람이 확인할 후보로 둡니다.
+결과에는 다시 잡힌 조치 항목, 이월 후보, 소스 변경 없이 사라진 항목이 따로 나옵니다.
+
+```bash
+python3 tools/sast_toolkit.py compare --prev ../sast-previous \
+  --out ../compare-round2.csv
+```
+
 이전 오탐·예외는 검증 근거와 현재 코드·정책·외부 규격의 유효성을
 확인한 뒤 결론을 재사용합니다. 새 차수의 검증 완료는 현재 소스에서
 다시 확인합니다. 이전에만 있던 항목은 “이번 차수 미검출”이며,
@@ -149,6 +158,8 @@ AI는 수정 직전과 직후에 체크포인트를 저장하고, 검증 직전�
 스냅샷을 저장합니다.
 검증을 실제 실행한 뒤 그 결과를 소스와 연결합니다.
 스냅샷을 만드는 것과 테스트가 통과하는 것은 별개의 일입니다.
+결과에는 변경 종류(`changeType`: 수정·예방 변경·삭제·운영 조치·변경 없음), 커밋 해시(`commits`),
+화면·실행 확인 상태(`verification.runtimeCheck`)를 함께 남깁니다. 보고용 건수는 이 값으로 셉니다.
 소스 수정과 외부 검증의 시작·실제 종료도 각각 기록합니다. 실패한 검증과
 다음 재시도는 별도 이력으로 보존합니다. 명령 예와 저장 실패 시 처리는
 [작업 이력과 실행 로그](docs/ACTIVITY_LOG.md)를 따릅니다.
@@ -313,7 +324,7 @@ prompts/07-resume.md로 상태와 이번 차수 처리 범위를 확인하고, �
 제출 전에는 다음을 함께 확인하세요.
 
 1. `validate --strict`의 오류와 경고. 끝의 `CAUSE:` 줄이 원인별 건수와 다음 할 일을 묶어
-   보여 줍니다(봉인 뒤 소스 변경, 봉인 안 함, sync 필요, 지문 겹침).
+   보여 줍니다(봉인 뒤 소스 변경, 봉인 안 함, sync 필요, 지문 겹침, 변경 종류 미기록).
 2. `sast_state.py status`의 중간 작업·오래된 검증·연결 없는 검증
 3. 실제 테스트 결과, 미검증·예외·운영 조치의 표시
 4. 제출 파일의 수치·근거·표현과 사용자 검토
@@ -346,6 +357,8 @@ fresh·미완료 체크포인트 없음과 실제 검증 한계를 함께 확인
 | `python3 tools/sast_toolkit.py query --scope out-of-scope` | 범위 밖(`info` 포함) 조회 |
 | `python3 tools/sast_toolkit.py query --scope unknown` | 위험도 미확인·누락 조회 |
 | `python3 tools/sast_toolkit.py query --group <WG>` | 해당 그룹의 모든 진행상태 조회 |
+| `python3 tools/sast_toolkit.py compare --prev <이전 툴킷>` | 이전 차수와 검출 대조(요약만 출력) |
+| `python3 tools/sast_toolkit.py compare --prev <이전 툴킷> --out <새 파일>.csv` | 대조표를 새 파일로 저장 |
 | `python3 tools/sast_state.py status` | 재개 후보·체크포인트·검증 신선도 확인 |
 | `python3 tools/sast_activity.py status` | 종료 미확인 시도·실패 이력·기록 상태를 읽기 전용 확인 |
 | `python3 tools/sast_activity.py query --id <ID>` | 해당 항목의 누적 기록 조회 |

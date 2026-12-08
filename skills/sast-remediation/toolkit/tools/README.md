@@ -22,6 +22,8 @@
 | `python3 tools/sast_toolkit.py query --scope out-of-scope` | 범위 밖(`info` 포함) 항목 조회 |
 | `python3 tools/sast_toolkit.py query --scope unknown` | 위험도 미확인·누락 항목 조회 |
 | `python3 tools/sast_toolkit.py query --ids A,B --fields id,location,progress` | 필요한 ID·필드만 조회 |
+| `python3 tools/sast_toolkit.py compare --prev <이전 툴킷>` | 이전 차수 findings와 현재 findings를 대조해 요약 JSON 출력 |
+| `python3 tools/sast_toolkit.py compare --prev <이전 툴킷> --out <새 파일>.csv` | 대조표 행을 새 CSV(`.json`이면 전체 결과)로 저장. 있는 파일은 덮어쓰지 않음 |
 
 query의 표준 출력은 JSON입니다. 오류·경고를 JSON에 섞지 않습니다.
 `ERROR`는 해결할 오류, `WARN`은 원인과 제한을 확인할 경고입니다.
@@ -30,6 +32,19 @@ query의 표준 출력은 JSON입니다. 오류·경고를 JSON에 섞지 않습
 일반 query와 `--scope all`은 전체 조회가 기본입니다. 범위가 미설정·손상됐으면
 `--scope in-scope`는 실패하며 전체 조회를 실행 범위로 사용하지 않습니다.
 정본과 실행 경계는 `../docs/PROCESSING_SCOPE.md`를 참고하세요.
+
+compare는 읽기 전용이며 `--out`은 완성한 파일을 새 이름에만 연결합니다(동시에 같은 이름을 써도 덮어쓰지
+않음). 매칭은 두 차수 전체 목록으로 하고, 처리 범위(`minRisk`, `--min-risk`로 변경)는 보고에만 적용합니다.
+위험도만 바뀌어 범위를 넘나든 검출은 사라짐·신규가 아니라 `scopeTransitions`(left-scope·entered-scope)로
+나옵니다. 범위 밖·위험도 미확인 항목끼리의 쌍과 그 사라짐·신규는 보고하지 않으므로 `query --scope unknown`으로
+따로 봅니다. 매칭은 체커+파일+검출 줄(same-code) → 체커+파일+함수
+(same-function) → 체커+파일(same-file) → 체커+파일 이름+검출 줄(moved-file) 순이며 same-code만
+같은 검출입니다. 파일은 `sourceMapping.currentFile`(없으면 보고서 경로, `\`→`/`), 검출 줄은 보고서
+검출 코드에서 검출 줄 번호의 줄을 공백 없이 씁니다. 같은 코드는 함수까지 같은 쌍을 먼저 짝짓고, 같은 키가
+여러 건이면 순번 순으로 하나씩 짝짓습니다. 그 묶음의 이전 결과(결론·변경 종류)가 서로 다르면 어느 결과를
+이어받을지 정할 수 없어 `same-code-ambiguous`, 검출 줄을 찾지 못해 조각 전체로 맞췄으면 `same-snippet`,
+앞뒤 공백 말고 안쪽 공백이 다르면(문자열·정규식 안의 공백 차이 포함) `same-code-spacing`이며 모두 후보입니다.
+빈 함수 이름은 같은 함수의 근거로 쓰지 않습니다.
 
 ## 중단 지점과 소스 검증 연결
 

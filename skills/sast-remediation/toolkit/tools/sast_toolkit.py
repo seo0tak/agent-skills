@@ -23,10 +23,12 @@ try:
     from .sast_io import writer_lock, write_text_atomic
     from .sast_scope import RISK_LEVELS, resolve_scope, scope_bucket, scope_summary
     from .sast_activity import ActivityJournal, record_action, validate_browser_events
+    from . import sast_compare
 except ImportError:
     from sast_io import writer_lock, write_text_atomic
     from sast_scope import RISK_LEVELS, resolve_scope, scope_bucket, scope_summary
     from sast_activity import ActivityJournal, record_action, validate_browser_events
+    import sast_compare
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -269,6 +271,7 @@ REQUIRED_FILES = (
     "assets/checklist.js",
     "assets/usage.css",
     "tools/sast_io.py",
+    "tools/sast_compare.py",
     "tools/sast_state.py",
     "tools/usage_renderer.py",
     "schemas/decisions.schema.json",
@@ -326,6 +329,7 @@ class ValidationReport:
             ("mirror is stale", "생성물(미러·결정 기록·사용 가이드)이 데이터보다 오래됨", "sync 한 번이면 함께 해결"),
             ("index is stale", "생성물(미러·결정 기록·사용 가이드)이 데이터보다 오래됨", "sync 한 번이면 함께 해결"),
             ("same sourceMapping.fingerprint", "서로 다른 검출이 같은 지문을 가짐", "지문 재료를 01-initialize 규칙대로 다시 만듦"),
+            ("has no changeType", "결과에 변경 종류가 없음", "결과마다 changeType을 기록(문장에서 추측하지 않음)"),
         )
         counts: dict[tuple[str, str], int] = {}
         for message in self.errors + self.warnings:
@@ -1703,6 +1707,7 @@ def validate_record_files(
                 item.get("evidenceNote", "")
             ).strip():
                 report.error(f"result {finding_id} has no evidence note")
+            validate_change_record(report, finding_id, item, verification)
         else:
             if item.get("sourceMapping") not in MAPPING_VALUES:
                 report.error(f"item guide {finding_id} has invalid sourceMapping")
@@ -1710,6 +1715,47 @@ def validate_record_files(
                 for field in ("steps", "checkpoints", "impact", "testPlan", "policyQuestions"):
                     require_list(report, item.get(field), f"item guide {finding_id}.{field}")
     return values
+
+
+SOURCE_CHANGE_TYPES = {"fix", "prevention", "removal"}
+RUNTIME_PENDING = {"pending-deploy", "no-data", "skipped-side-effect"}
+
+
+def validate_change_record(
+    report: ValidationReport, finding_id: str, item: dict[str, Any], verification: dict[str, Any]
+) -> None:
+    """changeType·resultFiles·결론·런타임 확인이 서로 맞는지. 값의 형식은 스키마가 본다."""
+    change = item.get("changeType")
+    workflow = item.get("workflowStatus")
+    files = item.get("resultFiles") if isinstance(item.get("resultFiles"), list) else []
+    if change is None:
+        if workflow in {"change-complete", "verified"}:
+            report.warn(
+                f"result {finding_id} has no changeType; record fix/prevention/removal/operations/none "
+                "so counts do not depend on reading resultSummary"
+            )
+    elif change in SOURCE_CHANGE_TYPES and not files:
+        report.warn(f"result {finding_id} changeType is {change} but resultFiles is empty")
+    elif change in {"none", "operations"} and files:
+        report.warn(
+            f"result {finding_id} changeType is {change} (no source change) but resultFiles lists files; "
+            "clear resultFiles or record the actual change type"
+        )
+    if change == "fix" and item.get("conclusion") in {"false-positive", "exception"}:
+        report.warn(
+            f"result {finding_id} is {item.get('conclusion')} with changeType fix; "
+            "a change on a false positive or exception is prevention"
+        )
+    if change == "none" and workflow == "change-complete":
+        report.warn(f"result {finding_id} is change-complete but changeType is none")
+    runtime = verification.get("runtimeCheck")
+    if isinstance(runtime, dict) and runtime.get("status") in RUNTIME_PENDING and not str(
+        runtime.get("note", "")
+    ).strip():
+        report.warn(
+            f"result {finding_id} verification.runtimeCheck is {runtime.get('status')} without a note; "
+            "record why and what remains to check"
+        )
 
 
 def validate_guide_references(report: ValidationReport, guides: dict[str, Any]) -> None:
@@ -2317,6 +2363,75 @@ def checker_progress(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return dict(ordered)
 
 
+def run_compare(args: argparse.Namespace) -> int:
+    """이전 차수 툴킷과 현재 데이터를 대조한다. 기본은 요약만 출력하고 파일은 --out일 때만 쓴다."""
+    if not args.prev:
+        print("COMPARE ERROR: --prev <previous toolkit folder> is required", file=sys.stderr)
+        return 1
+    prev_root = Path(args.prev).expanduser().resolve()
+    if prev_root == ROOT.resolve():
+        print("COMPARE ERROR: --prev must be the previous round's toolkit, not this one", file=sys.stderr)
+        return 1
+    if not (prev_root / "data" / "findings.json").is_file():
+        print(f"COMPARE ERROR: {prev_root}/data/findings.json not found", file=sys.stderr)
+        return 1
+    out = Path(args.out).expanduser() if args.out else None
+    if out is not None:
+        if out.suffix not in {".json", ".csv"}:
+            print("COMPARE ERROR: --out must end with .json or .csv", file=sys.stderr)
+            return 1
+        if out.exists():
+            print(f"COMPARE ERROR: {out} already exists; choose a new path", file=sys.stderr)
+            return 1
+    min_risk = args.min_risk
+    if min_risk is None:
+        try:
+            scope = resolve_scope(load_json_or_exit(DATA_DIR / "project-profile.json"))
+        except ValueError as error:
+            print(f"COMPARE ERROR: {error}", file=sys.stderr)
+            return 1
+        min_risk = scope.get("minRisk") if scope.get("configured") else None
+    selected = {"configured": True, "minRisk": min_risk}
+
+    def in_scope(finding: Any) -> bool:
+        return min_risk is None or scope_bucket(finding, selected) == "in-scope"
+
+    def read(path: Path) -> Any:
+        try:
+            return load_json(path)
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"cannot read {path}: {error}") from error
+
+    try:
+        prev_findings = read(prev_root / "data" / "findings.json")
+        progress_path = prev_root / "data" / "progress.json"
+        prev_progress = read(progress_path) if progress_path.is_file() else {}
+        new_findings = read(DATA_DIR / "findings.json")
+        if not isinstance(prev_findings, list) or not isinstance(new_findings, list):
+            raise ValueError("findings.json must be a list on both sides")
+        prev_results = sast_compare.load_results(prev_root / "security-results", read)
+    except ValueError as error:
+        print(f"COMPARE ERROR: {error}", file=sys.stderr)
+        return 1
+    result = sast_compare.compare(prev_findings, prev_results,
+                                  prev_progress if isinstance(prev_progress, dict) else {},
+                                  new_findings, in_scope)
+    result["previousToolkit"] = str(prev_root)
+    result["minRisk"] = min_risk
+    if out is not None:
+        text = sast_compare.rows_csv(result["rows"]) if out.suffix == ".csv" else json_text(result)
+        try:
+            sast_compare.write_new_file(out, text)
+        except FileExistsError:
+            print(f"COMPARE ERROR: {out} already exists; choose a new path", file=sys.stderr)
+            return 1
+    summary = {key: value for key, value in result.items() if key != "rows"}
+    if out is not None:
+        summary["written"] = str(out)
+    print(json_text(summary), end="")
+    return 0
+
+
 def run_query(args: argparse.Namespace) -> int:
     """findings.json 전체를 AI가 읽지 않고 필요한 항목만 잘라 준다.
 
@@ -2482,7 +2597,8 @@ def parse_args() -> argparse.Namespace:
         description="Check inputs, initialize, synchronize, and validate SAST toolkit data."
     )
     parser.add_argument(
-        "command", choices=("preflight", "gate", "init", "sync", "validate", "query", "scope")
+        "command",
+        choices=("preflight", "gate", "init", "sync", "validate", "query", "scope", "compare"),
     )
     parser.add_argument(
         "--project-root",
@@ -2527,6 +2643,11 @@ def parse_args() -> argparse.Namespace:
     scope.add_argument("--min-risk", choices=RISK_LEVELS)
     scope.add_argument("--set-by")
     scope.add_argument("--reason")
+    compare = parser.add_argument_group(
+        "compare", "Match the previous round's findings to the current ones (read-only by default)."
+    )
+    compare.add_argument("--prev", help="Previous round's toolkit folder (with data/findings.json).")
+    compare.add_argument("--out", help="Write rows to a new .csv or the full result to a new .json.")
     return parser.parse_args()
 
 
@@ -2559,6 +2680,8 @@ def main() -> int:
     if args.command == "query":
         check_state_before_use(project_root)
         return run_query(args)
+    if args.command == "compare":
+        return run_compare(args)
     return validate_all(args.strict, project_root)
 
 

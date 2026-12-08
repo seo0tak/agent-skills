@@ -1,4 +1,4 @@
-# HANDOFF — 개발 세션 인수인계 (2026-12-07, sast-remediation v1.22.0 / skill-architect v0.5.3 / security-assessment v0.13.0)
+# HANDOFF — 개발 세션 인수인계 (2026-12-07, sast-remediation v1.23.0 / skill-architect v0.5.3 / security-assessment v0.13.0)
 
 새 세션은 이 문서와 저장소 루트 README.md, CLAUDE.md(저장소 규약)를 읽으면
 이어서 작업할 수 있다. 작업 방법(구조·문서·다이어그램·설계·모드 기법)을 다른 저장소에 옮겨 쓸 때는
@@ -7,7 +7,7 @@
 
 ## 최신 작업 기준 (2026-12-07)
 
-배포 버전: sast-remediation **v1.22.0**, skill-architect **v0.5.3**, security-assessment **v0.13.0**.
+배포 버전: sast-remediation **v1.23.0**, skill-architect **v0.5.3**, security-assessment **v0.13.0**.
 최신 커밋은 `git log -1`로 확인. push 여부는 `git status -sb`로 확인(`962b91a`까지 push됨).
 
 Codex 플러그인으로 저장소 전체 리뷰(읽기 전용 `task`)를 받아 P1 5건·P2 4건을 모두 반영했다. 각 건마다
@@ -38,6 +38,8 @@ URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0
   - 사용자 피드백 반영(1.22.0): 지문 재료 규칙과 중복 경고, validate `CAUSE:` 묶음, checkpoint 브랜치 기록·
     main/master 경고, `git archive` 안내. 다음 후보(1.23.0, 승인 대기): 결과에 `changeType`·`commits`, 런타임 확인
     상태 필드, 정규화된 findings.json 두 차수를 비교하는 `compare` 명령, '코드 변경 없이 사라진 항목' 표시.
+    → 1.23.0에서 반영(ADR 0007). compare는 피드백 참고 구현과 달리 xls가 아닌 정규화된 findings를 읽으므로,
+    실제 2차 데이터로 건수(comn 668 등)가 같게 나오는지는 사용자 환경에서 확인이 필요하다.
     지식 저장소·일괄 재검증(피드백 4-1②③④, 10)은 설계 상의 대상.
   - dataviz 팔레트 검사 결과(1.21.3): 컨텍스트 색은 항목 이름에 고정하고 이웃 색약 구분이 되는 순서로 바꿈. 남은 것은
     라벨·아이콘이 함께 있어 그대로 둠: 단계 막대의 작업 중·분석은 터미널에서 같은 `suggestion` 색(그래픽에서는 ΔE 13.6,
@@ -149,7 +151,7 @@ URL 무한 재귀, 뼈대 없는 결과 파일, 차수 번호 덮어쓰기)은 0
   (`query` 전체 행은 검출 수천 건에서 4 MiB 출력 한도를 넘어 잘렸다, 1.18.1). 파이썬은 `python3` → `python` →
   `py -3` 순(Windows Store 바로가기 대응).
 - 이력: 1.17.0 패널 → 1.17.1 요약 카드+탭(A안) → 1.17.3 Windows 파이썬 → 1.17.4 터미널 잘림 → 1.17.5 체커 대안 →
-  1.18.0 E안 → 1.18.1 큰 프로젝트 체커·띠·탭 대비 → 1.18.2 반응형 → 1.19.0 체커 목록 스크롤·건수 막대 → 1.20.0 컨텍스트 구성·범위 안 단계·결론 → 1.20.1 컨텍스트 막대 통합 → 1.21.0 설계 리뷰 반영 → 1.21.1 옛 툴킷 범위 체커·컨텍스트 가로 범례·탭 누르면 갱신 → 1.21.2 짧은 체커 코드 오류·구버전 결과 읽기 → 1.21.3 컨텍스트 색을 항목에 고정 → 1.22.0 지문 규칙·원인 묶음·브랜치 기록. 자세한 건 `toolkit/docs/VERSIONING.md`.
+  1.18.0 E안 → 1.18.1 큰 프로젝트 체커·띠·탭 대비 → 1.18.2 반응형 → 1.19.0 체커 목록 스크롤·건수 막대 → 1.20.0 컨텍스트 구성·범위 안 단계·결론 → 1.20.1 컨텍스트 막대 통합 → 1.21.0 설계 리뷰 반영 → 1.21.1 옛 툴킷 범위 체커·컨텍스트 가로 범례·탭 누르면 갱신 → 1.21.2 짧은 체커 코드 오류·구버전 결과 읽기 → 1.21.3 컨텍스트 색을 항목에 고정 → 1.22.0 지문 규칙·원인 묶음·브랜치 기록 → 1.23.0 변경 종류·차수 대조. 자세한 건 `toolkit/docs/VERSIONING.md`.
 - 확인: `claude plugin validate plugins/sast-remediation`, `claude plugin test plugins/sast-remediation`(10건),
   타입 검사(엔진이 타입을 깔기 전에는 스크래치 tsconfig로 plugin-authoring 타입 + hooks + types를 묶어 tsc).
 

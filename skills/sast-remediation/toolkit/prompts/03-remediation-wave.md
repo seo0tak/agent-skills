@@ -110,6 +110,13 @@
    실제 수준만 기록합니다. 새로 파싱하는 응답에서 누락 시 `analyzed`이며,
    기존 JSON의 유효한 상태는 보존합니다. `fix`에서 `change-complete`를,
    자연어에서 `verified`를 추론하지 않습니다.
+   변경 종류는 `changeType`에 적습니다. 검출 원인 수정은 `fix`, 오탐·예외 항목의 예방 변경은
+   `prevention`, 쓰지 않는 코드 삭제는 `removal`, 소스 밖 운영 환경 조치는 `operations`,
+   제안·예정만 있고 소스를 바꾸지 않았으면 `none`입니다. `none`·`operations`이면
+   resultFiles를 비웁니다. 변경을 커밋했다면 해시를 `commits`에 남깁니다.
+   화면·실행 확인은 `verification.runtimeCheck`에 status(`done-local`, `done-deployed`,
+   `pending-deploy`, `no-data`, `skipped-side-effect`, `not-applicable`)와 note로 남깁니다.
+   확인하지 못한 상태는 note에 사유와 남은 확인을 적습니다.
    검증 통과 근거가 있는 항목만
    verified 후보로 두고 다음 명령으로 검증 근거와 소스를 연결합니다.
    python3 tools/sast_state.py seal-verification --id <ID>
